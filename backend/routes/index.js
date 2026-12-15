@@ -9,6 +9,9 @@ const materialsChecking = require('../controllers/materialsCheckingController');
 const tickets = require('../controllers/ticketsController');
 const users = require('../controllers/userController');
 const publicController = require('../controllers/publicController');
+const parentAgreement = require('../controllers/parentAgreementController');
+
+const parentAgreementUpload = require('../middleware/parentAgreementUpload');
 
 const {
   authenticate,
@@ -30,32 +33,73 @@ router.get('/health', (req, res) => {
 
 // ==========================================
 // PUBLIC PARENT DASHBOARD
-// Read-only endpoints (no login required)
+// ==========================================
+
+router.get('/public/academic', publicController.academic);
+router.get('/public/statistics', publicController.statistics);
+router.get('/public/materials/:term_id', publicController.materials);
+router.get('/public/tickets', publicController.tickets);
+
+// ==========================================
+// PUBLIC PARENT PAYMENT AGREEMENTS
+// ==========================================
+
+router.post(
+  '/public/parent-agreements/verify-student',
+  parentAgreement.verifyStudent
+);
+
+router.post(
+  '/public/parent-agreements',
+  parentAgreementUpload.single('agreement_letter'),
+  parentAgreement.submitAgreement
+);
+
+// ==========================================
+// FINANCE PAYMENT AGREEMENTS
 // ==========================================
 
 router.get(
-  '/public/academic',
-  publicController.academic
+  '/finance/parent-agreements',
+  authenticate,
+  allowRoles('admin', 'finance'),
+  parentAgreement.listAgreements
 );
 
 router.get(
-  '/public/students',
-  publicController.students
+  '/finance/parent-agreements/:id/letter',
+  authenticate,
+  allowRoles('admin', 'finance'),
+  parentAgreement.getAgreementLetter
 );
 
-router.get(
-  '/public/statistics',
-  publicController.statistics
+router.patch(
+  '/finance/parent-agreements/:id/review',
+  authenticate,
+  allowRoles('admin', 'finance'),
+  parentAgreement.reviewAgreement
 );
 
-router.get(
-  '/public/materials/:term_id',
-  publicController.materials
-);
+// ==========================================
+// FINANCE MINES PAYMENTS
+// ==========================================
 
 router.get(
-  '/public/tickets',
-  publicController.tickets
+  '/finance/mines',
+  authenticate,
+  allowRoles('admin', 'finance'),
+  materialsChecking.financeMines
+);
+
+// ==========================================
+// FINANCE TICKETS PAYMENTS
+// ==========================================
+
+router.get(
+  '/finance/tickets',
+  authenticate,
+  allowRoles('admin', 'finance'),
+  tickets.financeList
 );
 
 // ==========================================
@@ -74,8 +118,15 @@ router.get(
 // STUDENTS
 // ==========================================
 
-// Existing endpoint
-router.get('/students', students.list);
+// Student records contain private information.
+// Only administrators and secretaries can access them.
+
+router.get(
+  '/students',
+  authenticate,
+  allowRoles('admin', 'secretary'),
+  students.list
+);
 
 router.post(
   '/students',
@@ -103,11 +154,8 @@ router.delete(
 // ==========================================
 
 router.get('/academic/years', academic.years);
-
 router.get('/academic/terms', academic.terms);
-
 router.get('/academic/levels', academic.levels);
-
 router.get('/academic/combinations', academic.combinations);
 
 // ==========================================
@@ -183,3 +231,7 @@ router.patch(
 );
 
 module.exports = router;
+
+
+
+
