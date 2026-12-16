@@ -10,8 +10,15 @@ const tickets = require('../controllers/ticketsController');
 const users = require('../controllers/userController');
 const publicController = require('../controllers/publicController');
 const parentAgreement = require('../controllers/parentAgreementController');
+const parentCommitment = require('../controllers/parentCommitmentController');
+const announcements = require('../controllers/announcementController');
+const nextTermMaterials = require('../controllers/nextTermMaterialsController');
 
 const parentAgreementUpload = require('../middleware/parentAgreementUpload');
+
+const {
+  upload: nextTermMaterialsUpload
+} = require('../middleware/nextTermMaterialsUpload');
 
 const {
   authenticate,
@@ -39,6 +46,76 @@ router.get('/public/academic', publicController.academic);
 router.get('/public/statistics', publicController.statistics);
 router.get('/public/materials/:term_id', publicController.materials);
 router.get('/public/tickets', publicController.tickets);
+
+// ==========================================
+// PUBLIC ANNOUNCEMENTS
+// ==========================================
+
+router.get(
+  '/public/announcements',
+  announcements.publicList
+);
+
+// ==========================================
+// NEXT-TERM MATERIALS COLLECTION
+// ==========================================
+
+// Public: check whether a document is available
+router.get(
+  '/public/next-term-materials',
+  nextTermMaterials.publicDocument
+);
+
+// Public: download the current document
+router.get(
+  '/public/next-term-materials/download',
+  nextTermMaterials.downloadDocument
+);
+
+// Admin and Secretary: upload or replace document
+router.post(
+  '/next-term-materials/upload',
+  authenticate,
+  allowRoles('admin', 'secretary'),
+  nextTermMaterialsUpload.single('document'),
+  nextTermMaterials.uploadDocument
+);
+
+// ==========================================
+// ADMIN AND SECRETARY ANNOUNCEMENT MANAGEMENT
+// ==========================================
+
+// View all announcements
+router.get(
+  '/announcements',
+  authenticate,
+  allowRoles('admin', 'secretary'),
+  announcements.list
+);
+
+// Create announcement or save draft
+router.post(
+  '/announcements',
+  authenticate,
+  allowRoles('admin', 'secretary'),
+  announcements.create
+);
+
+// Edit existing announcement
+router.put(
+  '/announcements/:id',
+  authenticate,
+  allowRoles('admin', 'secretary'),
+  announcements.update
+);
+
+// Publish, archive or return announcement to draft
+router.patch(
+  '/announcements/:id/status',
+  authenticate,
+  allowRoles('admin', 'secretary'),
+  announcements.updateStatus
+);
 
 // ==========================================
 // PUBLIC PARENT PAYMENT AGREEMENTS
@@ -81,6 +158,31 @@ router.patch(
 );
 
 // ==========================================
+// FINANCE PAYMENT COMMITMENTS
+// ==========================================
+
+router.post(
+  '/finance/parent-agreements/import-approved',
+  authenticate,
+  allowRoles('admin', 'finance'),
+  parentCommitment.importApproved
+);
+
+router.get(
+  '/finance/parent-commitments',
+  authenticate,
+  allowRoles('admin', 'finance'),
+  parentCommitment.listCommitments
+);
+
+router.patch(
+  '/finance/parent-commitments/:id/payment',
+  authenticate,
+  allowRoles('admin', 'finance'),
+  parentCommitment.updatePayment
+);
+
+// ==========================================
 // FINANCE MINES PAYMENTS
 // ==========================================
 
@@ -117,9 +219,6 @@ router.get(
 // ==========================================
 // STUDENTS
 // ==========================================
-
-// Student records contain private information.
-// Only administrators and secretaries can access them.
 
 router.get(
   '/students',
@@ -231,7 +330,3 @@ router.patch(
 );
 
 module.exports = router;
-
-
-
-

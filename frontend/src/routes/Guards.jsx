@@ -1,4 +1,3 @@
-
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 
@@ -51,7 +50,9 @@ export function RequireRole({ roles }) {
     user.roleName ||
     user.role ||
     ''
-  ).trim().toLowerCase();
+  )
+    .trim()
+    .toLowerCase();
 
   const allowedRoles = roles.map(role =>
     String(role).trim().toLowerCase()
@@ -84,6 +85,9 @@ export function homeForRole(role) {
 
     case 'secretary':
       return '/secretary/dashboard';
+
+    case 'finance':
+      return '/finance/dashboard';
 
     default:
       return '/';

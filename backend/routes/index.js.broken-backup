@@ -1,0 +1,1558 @@
+
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import api, { getResponseData } from '../services/api';
+
+const MINES_REQUIRED_AMOUNT = 110000;
+
+const SECTION_CONFIG = {
+  mines: {
+    title: 'Mines Payments',
+    description: 'Monitor student Mines contributions, recorded amounts and outstanding balances.',
+    endpoint: '/finance/mines',
+    icon: '💰',
+  },
+  tickets: {
+    title: 'Tickets Payments',
+    description: 'Monitor student transport ticket records and recorded amounts.',
+    endpoint: '/finance/tickets',
+    icon: '🎫',
+  },
+  trips: {
+    title: 'Trips Payments',
+    description: 'Review existing student trip records and completion statuses.',
+    endpoint: null,
+    icon: '🚌',
+  },
+  agreements: {
+    title: 'Payment Agreements',
+    description: 'Review parent payment promises, uploaded letters and agreement decisions.',
+    endpoint: '/finance/parent-agreements',
+    icon: '📄',
+  },
+  reports: {
+    title: 'Financial Reports',
+    description: 'Review financial summaries and payment reports.',
+    endpoint: null,
+    icon: '📊',
+  },
+  records: {
+    title: 'Financial Records',
+    description: 'Access existing financial records.',
+    endpoint: null,
+    icon: '📁',
+  },
+};
+
+// ======================================================
+// HELPERS
+// ======================================================
+
+function formatMoney(value) {
+  return `${Number(value || 0).toLocaleString('en-US')} FRW`;
+}
+
+function extractArray(data, possibleKeys = []) {
+  if (Array.isArray(data)) return data;
+
+  for (const key of possibleKeys) {
+    if (Array.isArray(data?.[key])) return data[key];
+  }
+
+  if (Array.isArray(data?.data)) return data.data;
+
+  return [];
+}
+
+function getYearId(item) {
+  return item?.id ?? item?.academic_year_id ?? item?.year_id;
+}
+
+function getTermId(item) {
+  return item?.id ?? item?.term_id;
+}
+
+function getYearLabel(item) {
+  return (
+    item?.year_name ??
+    item?.academic_year ??
+    item?.name ??
+    item?.year ??
+    `Academic Year ${getYearId(item)}`
+  );
+}
+
+function getTermLabel(item) {
+  return (
+    item?.term_name ??
+    item?.name ??
+    (item?.term_number
+      ? `Term ${item.term_number}`
+      : `Term ${getTermId(item)}`)
+  );
+}
+
+// Avoid timezone shifting when displaying SQL DATE values.
+function formatDate(value) {
+  if (!value) return 'N/A';
+
+  const datePart = String(value).slice(0, 10);
+  const parts = datePart.split('-');
+
+  if (parts.length !== 3) return datePart;
+
+  return `${parts[2]}/${parts[1]}/${parts[0]}`;
+}
+
+function formatDateTime(value) {
+  if (!value) return 'N/A';
+
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) {
+    return String(value);
+  }
+
+  return date.toLocaleString();
+}
+
+function downloadCSV(filename, headers, rows) {
+  if (!rows || rows.length === 0) return;
+
+  const escapeCSV = (value) => {
+    const text = String(value ?? '');
+    return `"${text.replace(/"/g, '""')}"`;
+  };
+
+  const csvContent = [
+    headers.map(escapeCSV).join(','),
+    ...rows.map((row) => row.map(escapeCSV).join(',')),
+  ].join('\r\n');
+
+  const blob = new Blob(
+    ['\uFEFF' + csvContent],
+    { type: 'text/csv;charset=utf-8;' }
+  );
+
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+
+  URL.revokeObjectURL(url);
+}
+
+function getStudentName(item) {
+  return (
+    item.full_name ||
+    `${item.first_name || ''} ${item.last_name || ''}`.trim() ||
+    'Unknown'
+  );
+}
+
+// ======================================================
+// SHARED UI
+// ======================================================
+
+function SummaryCard({ title, value, description }) {
+  return (
+    <div className="rounded-2xl border border-blue-100 bg-white p-5 shadow-sm transition hover:-translate-y-1 hover:shadow-md">
+      <p className="text-sm font-medium text-slate-500">{title}</p>
+      <h3 className="mt-2 text-2xl font-extrabold text-[#173b70]">
+        {value}
+      </h3>
+      {description && (
+        <p className="mt-1 text-xs text-slate-400">{description}</p>
+      )}
+    </div>
+  );
+}
+
+function LoadingState() {
+  return (
+    <div className="rounded-2xl border border-blue-100 bg-white p-10 text-center">
+      <div className="mx-auto h-10 w-10 animate-spin rounded-full border-4 border-blue-100 border-t-[#173b70]" />
+      <p className="mt-4 font-semibold text-[#173b70]">
+        Loading financial records...
+      </p>
+    </div>
+  );
+}
+
+function EmptyState({ message }) {
+  return (
+    <div className="rounded-2xl border border-blue-100 bg-white p-10 text-center">
+      <div className="text-4xl">📂</div>
+      <h3 className="mt-3 font-bold text-[#173b70]">
+        No records found
+      </h3>
+      <p className="mt-1 text-sm text-slate-500">{message}</p>
+    </div>
+  );
+}
+
+function ErrorMessage({ message, onRetry }) {
+  return (
+    <div className="rounded-xl border border-red-200 bg-red-50 p-5">
+      <p className="font-semibold text-red-700">{message}</p>
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          className="mt-3 rounded-lg bg-red-600 px-4 py-2 text-sm font-bold text-white hover:bg-red-700"
+        >
+          Try again
+        </button>
+      )}
+    </div>
+  );
+}
+
+function StatusBadge({ status }) {
+  const styles = {
+    pending: 'bg-yellow-100 text-yellow-800',
+    approved: 'bg-green-100 text-green-700',
+    rejected: 'bg-red-100 text-red-700',
+  };
+
+  const normalized = String(status || 'pending').toLowerCase();
+
+  return (
+    <span
+      className={`inline-flex rounded-full px-3 py-1 text-xs font-extrabold uppercase ${
+        styles[normalized] || 'bg-slate-100 text-slate-700'
+      }`}
+    >
+      {normalized}
+    </span>
+  );
+}
+
+// ======================================================
+// ACADEMIC FILTERS
+// ======================================================
+
+function AcademicFilters({
+  academicYears,
+  terms,
+  selectedYear,
+  selectedTerm,
+  onYearChange,
+  onTermChange,
+}) {
+  const availableTerms = useMemo(() => {
+    if (!selectedYear) return terms;
+
+    const termsWithYear = terms.filter(
+      (term) =>
+        term.academic_year_id != null ||
+        term.year_id != null
+    );
+
+    if (termsWithYear.length === 0) return terms;
+
+    return terms.filter((term) => {
+      const termYearId = term.academic_year_id ?? term.year_id;
+      return String(termYearId) === String(selectedYear);
+    });
+  }, [terms, selectedYear]);
+
+  return (
+    <div className="grid gap-4 rounded-2xl border border-blue-100 bg-white p-5 shadow-sm sm:grid-cols-2">
+      <div>
+        <label
+          htmlFor="finance-academic-year"
+          className="mb-2 block text-sm font-bold text-[#173b70]"
+        >
+          Academic Year
+        </label>
+
+        <select
+          id="finance-academic-year"
+          value={selectedYear}
+          onChange={(event) => onYearChange(event.target.value)}
+          className="w-full rounded-xl border border-blue-100 bg-white px-4 py-3 text-sm outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
+        >
+          <option value="">All Academic Years</option>
+
+          {academicYears.map((year) => {
+            const id = getYearId(year);
+
+            return (
+              <option key={id} value={id}>
+                {getYearLabel(year)}
+              </option>
+            );
+          })}
+        </select>
+      </div>
+
+      <div>
+        <label
+          htmlFor="finance-term"
+          className="mb-2 block text-sm font-bold text-[#173b70]"
+        >
+          Academic Term
+        </label>
+
+        <select
+          id="finance-term"
+          value={selectedTerm}
+          onChange={(event) => onTermChange(event.target.value)}
+          className="w-full rounded-xl border border-blue-100 bg-white px-4 py-3 text-sm outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
+        >
+          <option value="">All Terms</option>
+
+          {availableTerms.map((term) => {
+            const id = getTermId(term);
+
+            return (
+              <option key={id} value={id}>
+                {getTermLabel(term)}
+              </option>
+            );
+          })}
+        </select>
+      </div>
+    </div>
+  );
+}
+
+// ======================================================
+// MINES DASHBOARD
+// ======================================================
+
+function MinesDashboard({
+  records,
+  summary,
+  loading,
+  error,
+  onRetry,
+  exportLabel,
+}) {
+  const [search, setSearch] = useState('');
+
+  const filteredRecords = useMemo(() => {
+    const query = search.trim().toLowerCase();
+
+    if (!query) return records;
+
+    return records.filter((item) =>
+      [
+        item.admission_number,
+        item.full_name,
+        item.first_name,
+        item.last_name,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+        .includes(query)
+    );
+  }, [records, search]);
+
+  const handleDownload = () => {
+    const rows = filteredRecords.map((item) => {
+      const paid = Number(item.paid_amount || 0);
+      const balance = Math.max(MINES_REQUIRED_AMOUNT - paid, 0);
+      const percent = Math.min(
+        (paid / MINES_REQUIRED_AMOUNT) * 100,
+        100
+      );
+
+      return [
+        getStudentName(item),
+        item.admission_number || 'N/A',
+        item.term_name || item.term_id || 'N/A',
+        paid,
+        balance,
+        `${percent.toFixed(1)}%`,
+        paid >= MINES_REQUIRED_AMOUNT ? 'COMPLETED' : 'NOT COMPLETED',
+      ];
+    });
+
+    downloadCSV(
+      `SIMS_Mines_Payments_${exportLabel}_${new Date().toISOString().slice(0, 10)}.csv`,
+      [
+        'Student Name',
+        'Admission Number',
+        'Academic Term',
+        'Recorded Amount (FRW)',
+        'Outstanding Balance (FRW)',
+        'Progress',
+        'Status',
+      ],
+      rows
+    );
+  };
+
+  if (loading) return <LoadingState />;
+  if (error) return <ErrorMessage message={error} onRetry={onRetry} />;
+
+  return (
+    <div className="space-y-6">
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <SummaryCard
+          title="Students Recorded"
+          value={summary.student_count ?? records.length}
+          description="Latest Mines records"
+        />
+        <SummaryCard
+          title="Completed"
+          value={summary.completed ?? 0}
+          description="Recorded amount of 110,000 FRW or more"
+        />
+        <SummaryCard
+          title="Total Recorded"
+          value={formatMoney(summary.total_paid)}
+          description="Based on latest recorded amounts"
+        />
+        <SummaryCard
+          title="Outstanding Balance"
+          value={formatMoney(summary.total_balance)}
+          description="Remaining against the required amount"
+        />
+      </div>
+
+      <div className="rounded-2xl border border-blue-100 bg-white p-5 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="font-extrabold text-[#173b70]">
+              Mines Payment Records
+            </h3>
+            <p className="mt-1 text-xs text-slate-500">
+              Required amount: {formatMoney(MINES_REQUIRED_AMOUNT)}
+            </p>
+          </div>
+
+          <div className="flex w-full flex-wrap gap-2 sm:w-auto">
+            <input
+              type="search"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search student..."
+              className="w-full rounded-xl border border-blue-100 px-4 py-2.5 text-sm outline-none focus:border-blue-400 sm:w-64"
+            />
+
+            <button
+              type="button"
+              onClick={handleDownload}
+              disabled={!filteredRecords.length}
+              className="rounded-xl bg-green-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-green-700 disabled:opacity-50"
+            >
+              ⬇ Download CSV
+            </button>
+          </div>
+        </div>
+
+        {!filteredRecords.length ? (
+          <div className="mt-5">
+            <EmptyState message="No Mines payment records match your filters or search." />
+          </div>
+        ) : (
+          <div className="mt-5 overflow-x-auto">
+            <table className="w-full min-w-[850px] text-left text-sm">
+              <thead className="bg-[#173b70] text-white">
+                <tr>
+                  <th className="rounded-l-lg px-4 py-3">Student</th>
+                  <th className="px-4 py-3">Admission No.</th>
+                  <th className="px-4 py-3">Academic Term</th>
+                  <th className="px-4 py-3">Recorded Amount</th>
+                  <th className="px-4 py-3">Balance</th>
+                  <th className="px-4 py-3">Progress</th>
+                  <th className="rounded-r-lg px-4 py-3">Status</th>
+                </tr>
+              </thead>
+
+              <tbody className="divide-y divide-blue-50">
+                {filteredRecords.map((item, index) => {
+                  const paid = Number(item.paid_amount || 0);
+                  const balance = Math.max(MINES_REQUIRED_AMOUNT - paid, 0);
+                  const percent = Math.min(
+                    (paid / MINES_REQUIRED_AMOUNT) * 100,
+                    100
+                  );
+                  const completed = paid >= MINES_REQUIRED_AMOUNT;
+
+                  const progressColor =
+                    paid >= 85000
+                      ? 'bg-green-500'
+                      : paid >= 55000
+                        ? 'bg-yellow-500'
+                        : 'bg-red-500';
+
+                  return (
+                    <tr
+                      key={item.id || `${item.enrollment_id}-${item.term_id}-${index}`}
+                      className="hover:bg-blue-50/40"
+                    >
+                      <td className="px-4 py-4 font-bold text-[#173b70]">
+                        {getStudentName(item)}
+                      </td>
+                      <td className="px-4 py-4">
+                        {item.admission_number || 'N/A'}
+                      </td>
+                      <td className="px-4 py-4">
+                        {item.term_name || item.term_id || 'N/A'}
+                      </td>
+                      <td className="px-4 py-4 font-bold text-[#173b70]">
+                        {formatMoney(paid)}
+                      </td>
+                      <td className="px-4 py-4 font-semibold text-red-600">
+                        {formatMoney(balance)}
+                      </td>
+                      <td className="min-w-40 px-4 py-4">
+                        <div className="h-2 overflow-hidden rounded-full bg-slate-100">
+                          <div
+                            className={`h-full rounded-full ${progressColor}`}
+                            style={{ width: `${percent}%` }}
+                          />
+                        </div>
+                        <p className="mt-1 text-xs text-slate-500">
+                          {percent.toFixed(1)}%
+                        </p>
+                      </td>
+                      <td className="px-4 py-4">
+                        <StatusBadge
+                          status={completed ? 'approved' : 'pending'}
+                        />
+                        <p className="mt-1 text-xs text-slate-500">
+                          {completed ? 'Completed' : 'Not completed'}
+                        </p>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      <p className="text-xs leading-5 text-slate-500">
+        Amounts show the latest recorded Mines amount per student and term.
+        Completion requires 110,000 FRW.
+      </p>
+    </div>
+  );
+}
+
+// ======================================================
+// TICKETS DASHBOARD
+// ======================================================
+
+function TicketsDashboard({
+  records,
+  summary,
+  loading,
+  error,
+  onRetry,
+  exportLabel,
+}) {
+  const [search, setSearch] = useState('');
+
+  const filteredRecords = useMemo(() => {
+    const query = search.trim().toLowerCase();
+
+    if (!query) return records;
+
+    return records.filter((item) =>
+      [
+        item.full_name,
+        item.admission_number,
+        item.location,
+        item.ticket_location,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+        .includes(query)
+    );
+  }, [records, search]);
+
+  const handleDownload = () => {
+    const rows = filteredRecords.map((item) => [
+      getStudentName(item),
+      item.admission_number || 'N/A',
+      item.ticket_location || item.location || 'N/A',
+      Number(item.ticket_amount ?? item.amount ?? 0),
+      item.year_name || item.term_name || item.term_id || 'N/A',
+    ]);
+
+    downloadCSV(
+      `SIMS_Ticket_Payments_${exportLabel}_${new Date().toISOString().slice(0, 10)}.csv`,
+      [
+        'Student Name',
+        'Admission Number',
+        'Ticket Location',
+        'Amount (FRW)',
+        'Academic Period',
+      ],
+      rows
+    );
+  };
+
+  if (loading) return <LoadingState />;
+  if (error) return <ErrorMessage message={error} onRetry={onRetry} />;
+
+  return (
+    <div className="space-y-6">
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        <SummaryCard
+          title="Total Tickets"
+          value={summary.total_tickets ?? records.length}
+          description="Existing student ticket records"
+        />
+        <SummaryCard
+          title="Recorded Amount"
+          value={formatMoney(summary.total_amount)}
+          description="Total amount in ticket records"
+        />
+        <SummaryCard
+          title="Locations"
+          value={summary.locations?.length ?? 0}
+          description="Transport destinations represented"
+        />
+      </div>
+
+      <div className="rounded-2xl border border-blue-100 bg-white p-5 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="font-extrabold text-[#173b70]">
+              Student Ticket Records
+            </h3>
+            <p className="mt-1 text-xs text-slate-500">
+              Existing Animation ticket entries
+            </p>
+          </div>
+
+          <div className="flex w-full flex-wrap gap-2 sm:w-auto">
+            <input
+              type="search"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search student or location..."
+              className="w-full rounded-xl border border-blue-100 px-4 py-2.5 text-sm outline-none focus:border-blue-400 sm:w-72"
+            />
+
+            <button
+              type="button"
+              onClick={handleDownload}
+              disabled={!filteredRecords.length}
+              className="rounded-xl bg-green-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-green-700 disabled:opacity-50"
+            >
+              ⬇ Download CSV
+            </button>
+          </div>
+        </div>
+
+        {!filteredRecords.length ? (
+          <div className="mt-5">
+            <EmptyState message="No ticket records match your filters or search." />
+          </div>
+        ) : (
+          <div className="mt-5 overflow-x-auto">
+            <table className="w-full min-w-[750px] text-left text-sm">
+              <thead className="bg-[#173b70] text-white">
+                <tr>
+                  <th className="rounded-l-lg px-4 py-3">Student</th>
+                  <th className="px-4 py-3">Admission No.</th>
+                  <th className="px-4 py-3">Location</th>
+                  <th className="px-4 py-3">Amount</th>
+                  <th className="rounded-r-lg px-4 py-3">Academic Period</th>
+                </tr>
+              </thead>
+
+              <tbody className="divide-y divide-blue-50">
+                {filteredRecords.map((item, index) => (
+                  <tr
+                    key={item.ticket_id || item.id || index}
+                    className="hover:bg-blue-50/40"
+                  >
+                    <td className="px-4 py-4 font-bold text-[#173b70]">
+                      {getStudentName(item)}
+                    </td>
+                    <td className="px-4 py-4">
+                      {item.admission_number || 'N/A'}
+                    </td>
+                    <td className="px-4 py-4">
+                      {item.ticket_location || item.location || 'N/A'}
+                    </td>
+                    <td className="px-4 py-4 font-bold text-[#173b70]">
+                      {formatMoney(item.ticket_amount ?? item.amount)}
+                    </td>
+                    <td className="px-4 py-4">
+                      {item.year_name || item.term_name || item.term_id || 'N/A'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ======================================================
+// PAYMENT AGREEMENTS DASHBOARD
+// ======================================================
+
+function AgreementsDashboard() {
+  const [agreements, setAgreements] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
+
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+
+  const [reviewingId, setReviewingId] = useState(null);
+  const [reviewNote, setReviewNote] = useState('');
+  const [reviewStatus, setReviewStatus] = useState('');
+  const [reviewLoading, setReviewLoading] = useState(false);
+
+  const loadAgreements = useCallback(async () => {
+    setLoading(true);
+    setError('');
+
+    try {
+      const params = {};
+
+      if (statusFilter !== 'all') {
+        params.status = statusFilter;
+      }
+
+      const response = await api.get(
+        '/finance/parent-agreements',
+        { params }
+      );
+
+      const data = getResponseData(response);
+
+      setAgreements(
+        extractArray(data, ['agreements'])
+      );
+    } catch (err) {
+      console.error('Loading parent agreements failed:', err);
+
+      setError(
+        err.response?.data?.message ||
+        'Unable to load parent payment agreements. Check your Finance permissions.'
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [statusFilter]);
+
+  useEffect(() => {
+    loadAgreements();
+  }, [loadAgreements]);
+
+  const filteredAgreements = useMemo(() => {
+    const query = search.trim().toLowerCase();
+
+    if (!query) return agreements;
+
+    return agreements.filter((item) =>
+      [
+        item.parent_phone,
+        item.student_names,
+        item.admission_numbers,
+        item.payment_category,
+        item.year_name,
+        item.term_name,
+        item.status,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+        .includes(query)
+    );
+  }, [agreements, search]);
+
+  const summary = useMemo(() => ({
+    total: agreements.length,
+    pending: agreements.filter((item) => item.status === 'pending').length,
+    approved: agreements.filter((item) => item.status === 'approved').length,
+    rejected: agreements.filter((item) => item.status === 'rejected').length,
+  }), [agreements]);
+
+  const openReview = (agreement, status) => {
+    setReviewingId(agreement.id);
+    setReviewStatus(status);
+    setReviewNote(agreement.review_note || '');
+    setError('');
+    setSuccess('');
+  };
+
+  const closeReview = () => {
+    if (reviewLoading) return;
+
+    setReviewingId(null);
+    setReviewStatus('');
+    setReviewNote('');
+  };
+
+  const submitReview = async () => {
+    if (!reviewingId || !['approved', 'rejected'].includes(reviewStatus)) {
+      return;
+    }
+
+    if (reviewNote.length > 500) {
+      setError('The review note cannot exceed 500 characters.');
+      return;
+    }
+
+    setReviewLoading(true);
+    setError('');
+    setSuccess('');
+
+    try {
+      const response = await api.patch(
+        `/finance/parent-agreements/${reviewingId}/review`,
+        {
+          status: reviewStatus,
+          review_note: reviewNote.trim(),
+        }
+      );
+
+      const data = getResponseData(response);
+
+      setSuccess(
+        data?.message ||
+        `Payment agreement ${reviewStatus} successfully.`
+      );
+
+      setReviewingId(null);
+      setReviewStatus('');
+      setReviewNote('');
+
+      await loadAgreements();
+    } catch (err) {
+      console.error('Reviewing payment agreement failed:', err);
+
+      setError(
+        err.response?.data?.message ||
+        'Unable to review this payment agreement.'
+      );
+    } finally {
+      setReviewLoading(false);
+    }
+  };
+
+  const downloadLetter = async (agreement) => {
+    setError('');
+    setSuccess('');
+
+    try {
+      const response = await api.get(
+        `/finance/parent-agreements/${agreement.id}/letter`,
+        { responseType: 'blob' }
+      );
+
+      const contentType =
+        response.headers?.['content-type'] ||
+        'application/octet-stream';
+
+      const blob = new Blob([response.data], {
+        type: contentType,
+      });
+
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+
+      link.href = url;
+      link.download = `Parent_Agreement_${agreement.id}`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      console.error('Downloading agreement letter failed:', err);
+
+      setError(
+        'Unable to download the agreement letter. The file may be missing or inaccessible.'
+      );
+    }
+  };
+
+  const exportAgreements = () => {
+    const rows = filteredAgreements.map((item) => [
+      item.id,
+      item.student_names || 'N/A',
+      item.admission_numbers || 'N/A',
+      item.parent_phone || 'N/A',
+      item.payment_category || 'N/A',
+      item.promised_payment_date
+        ? formatDate(item.promised_payment_date)
+        : 'N/A',
+      item.year_name || 'N/A',
+      item.term_name || 'N/A',
+      item.status || 'N/A',
+      item.review_note || '',
+      item.submitted_at || '',
+      item.reviewed_at || '',
+    ]);
+
+    downloadCSV(
+      `SIMS_Parent_Payment_Agreements_${new Date().toISOString().slice(0, 10)}.csv`,
+      [
+        'Agreement ID',
+        'Student Names',
+        'Admission Numbers',
+        'Parent Phone',
+        'Payment Category',
+        'Promised Payment Date',
+        'Academic Year',
+        'Term',
+        'Status',
+        'Review Note',
+        'Submitted At',
+        'Reviewed At',
+      ],
+      rows
+    );
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* SUMMARY */}
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <SummaryCard
+          title="Total Agreements"
+          value={summary.total}
+          description="Agreements in the selected status"
+        />
+        <SummaryCard
+          title="Pending Review"
+          value={summary.pending}
+          description="Waiting for Finance decision"
+        />
+        <SummaryCard
+          title="Approved"
+          value={summary.approved}
+          description="Accepted parent commitments"
+        />
+        <SummaryCard
+          title="Rejected"
+          value={summary.rejected}
+          description="Declined agreements"
+        />
+      </div>
+
+      {/* SEARCH AND FILTER */}
+      <div className="rounded-2xl border border-blue-100 bg-white p-5 shadow-sm">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+          <div className="flex-1">
+            <label
+              htmlFor="agreement-search"
+              className="mb-2 block text-sm font-bold text-[#173b70]"
+            >
+              Search Agreements
+            </label>
+
+            <input
+              id="agreement-search"
+              type="search"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search student, admission number, parent phone..."
+              className="w-full rounded-xl border border-blue-100 px-4 py-3 text-sm outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
+            />
+          </div>
+
+          <div className="w-full lg:w-52">
+            <label
+              htmlFor="agreement-status"
+              className="mb-2 block text-sm font-bold text-[#173b70]"
+            >
+              Agreement Status
+            </label>
+
+            <select
+              id="agreement-status"
+              value={statusFilter}
+              onChange={(event) => setStatusFilter(event.target.value)}
+              className="w-full rounded-xl border border-blue-100 bg-white px-4 py-3 text-sm outline-none focus:border-blue-400"
+            >
+              <option value="all">All Agreements</option>
+              <option value="pending">Pending</option>
+              <option value="approved">Approved</option>
+              <option value="rejected">Rejected</option>
+            </select>
+          </div>
+
+          <button
+            type="button"
+            onClick={exportAgreements}
+            disabled={!filteredAgreements.length}
+            className="rounded-xl bg-green-600 px-5 py-3 text-sm font-bold text-white hover:bg-green-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            ⬇ Export CSV
+          </button>
+        </div>
+      </div>
+
+      {/* FEEDBACK */}
+      {error && (
+        <ErrorMessage
+          message={error}
+          onRetry={loadAgreements}
+        />
+      )}
+
+      {success && (
+        <div className="rounded-xl border border-green-200 bg-green-50 p-4 text-sm font-semibold text-green-700">
+          {success}
+        </div>
+      )}
+
+      {/* AGREEMENTS TABLE */}
+      {loading ? (
+        <LoadingState />
+      ) : filteredAgreements.length === 0 ? (
+        <EmptyState message="No parent payment agreements match your search or selected status." />
+      ) : (
+        <div className="overflow-hidden rounded-2xl border border-blue-100 bg-white shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-blue-50 p-5">
+            <div>
+              <h3 className="font-extrabold text-[#173b70]">
+                Parent Payment Agreements
+              </h3>
+              <p className="mt-1 text-xs text-slate-500">
+                Review parent details, promised dates and uploaded letters.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={loadAgreements}
+              disabled={loading}
+              className="rounded-xl bg-[#173b70] px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-800 disabled:opacity-50"
+            >
+              ↻ Refresh
+            </button>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[1250px] text-left text-sm">
+              <thead className="bg-[#173b70] text-white">
+                <tr>
+                  <th className="px-4 py-4">Agreement</th>
+                  <th className="px-4 py-4">Student Details</th>
+                  <th className="px-4 py-4">Parent Contact</th>
+                  <th className="px-4 py-4">Payment Promise</th>
+                  <th className="px-4 py-4">Uploaded Letter</th>
+                  <th className="px-4 py-4">Status</th>
+                  <th className="px-4 py-4">Review Details</th>
+                  <th className="px-4 py-4">Finance Action</th>
+                </tr>
+              </thead>
+
+              <tbody className="divide-y divide-blue-50">
+                {filteredAgreements.map((item) => (
+                  <tr
+                    key={item.id}
+                    className="align-top transition hover:bg-blue-50/40"
+                  >
+                    <td className="px-4 py-5">
+                      <p className="font-extrabold text-[#173b70]">
+                        #{item.id}
+                      </p>
+                      <p className="mt-1 text-xs text-slate-500">
+                        {item.year_name || 'Academic year N/A'}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        {item.term_name || 'Term N/A'}
+                      </p>
+                      <p className="mt-2 text-xs text-slate-400">
+                        Submitted: {formatDateTime(item.submitted_at)}
+                      </p>
+                    </td>
+
+                    <td className="max-w-xs px-4 py-5">
+                      <p className="whitespace-normal font-bold text-[#173b70]">
+                        {item.student_names || 'Student name unavailable'}
+                      </p>
+
+                      <p className="mt-2 text-xs text-slate-500">
+                        Admission No:
+                      </p>
+
+                      <p className="break-words text-xs font-semibold text-slate-700">
+                        {item.admission_numbers || 'N/A'}
+                      </p>
+
+                      <p className="mt-2 text-xs text-slate-500">
+                        Students: {item.student_count ?? 0}
+                      </p>
+                    </td>
+
+                    <td className="px-4 py-5">
+                      <p className="font-bold text-[#173b70]">
+                        {item.parent_phone || 'N/A'}
+                      </p>
+                      <p className="mt-1 text-xs text-slate-500">
+                        Registered parent contact
+                      </p>
+                    </td>
+
+                    <td className="px-4 py-5">
+                      <p className="font-extrabold text-[#173b70]">
+                        {formatDate(item.promised_payment_date)}
+                      </p>
+                      <span className="mt-2 inline-flex rounded-lg bg-blue-50 px-2.5 py-1 text-xs font-bold capitalize text-blue-800">
+                        {item.payment_category || 'Other'}
+                      </span>
+                    </td>
+
+                    <td className="px-4 py-5">
+                      {item.letter_path ? (
+                        <button
+                          type="button"
+                          onClick={() => downloadLetter(item)}
+                          className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-bold text-[#173b70] transition hover:bg-blue-100"
+                        >
+                          📥 Download Letter
+                        </button>
+                      ) : (
+                        <span className="text-xs text-slate-400">
+                          No letter uploaded
+                        </span>
+                      )}
+                    </td>
+
+                    <td className="px-4 py-5">
+                      <StatusBadge status={item.status} />
+                    </td>
+
+                    <td className="max-w-xs px-4 py-5">
+                      {item.review_note ? (
+                        <>
+                          <p className="whitespace-normal text-sm text-slate-700">
+                            {item.review_note}
+                          </p>
+                          <p className="mt-2 text-xs text-slate-400">
+                            Reviewed by: {item.reviewer_name || 'N/A'}
+                          </p>
+                          <p className="text-xs text-slate-400">
+                            {formatDateTime(item.reviewed_at)}
+                          </p>
+                        </>
+                      ) : (
+                        <span className="text-xs text-slate-400">
+                          No review note
+                        </span>
+                      )}
+                    </td>
+
+                    <td className="px-4 py-5">
+                      {item.status === 'pending' ? (
+                        <div className="flex min-w-32 flex-col gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openReview(item, 'approved')}
+                            className="rounded-lg bg-green-600 px-3 py-2 text-xs font-bold text-white transition hover:bg-green-700"
+                          >
+                            ✓ Approve
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => openReview(item, 'rejected')}
+                            className="rounded-lg bg-red-600 px-3 py-2 text-xs font-bold text-white transition hover:bg-red-700"
+                          >
+                            ✕ Reject
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-xs font-semibold text-slate-400">
+                          Already reviewed
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* REVIEW MODAL */}
+      {reviewingId !== null && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-widest text-slate-400">
+                  Finance Review
+                </p>
+                <h3 className="mt-1 text-xl font-extrabold text-[#173b70]">
+                  {reviewStatus === 'approved'
+                    ? 'Approve Agreement'
+                    : 'Reject Agreement'}
+                </h3>
+                <p className="mt-2 text-sm text-slate-500">
+                  Agreement #{reviewingId}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={closeReview}
+                disabled={reviewLoading}
+                className="rounded-lg px-3 py-2 text-slate-500 hover:bg-slate-100 disabled:opacity-50"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="mt-5">
+              <label
+                htmlFor="agreement-review-note"
+                className="mb-2 block text-sm font-bold text-[#173b70]"
+              >
+                Review Note
+              </label>
+
+              <textarea
+                id="agreement-review-note"
+                value={reviewNote}
+                onChange={(event) => setReviewNote(event.target.value)}
+                maxLength={500}
+                rows={4}
+                placeholder="Write an optional note for this agreement..."
+                className="w-full rounded-xl border border-blue-100 p-4 text-sm outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
+              />
+
+              <p className="mt-1 text-right text-xs text-slate-400">
+                {reviewNote.length}/500 characters
+              </p>
+            </div>
+
+            <div className="mt-6 flex flex-wrap justify-end gap-3">
+              <button
+                type="button"
+                onClick={closeReview}
+                disabled={reviewLoading}
+                className="rounded-xl border border-slate-200 px-5 py-3 text-sm font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+
+              <button
+                type="button"
+                onClick={submitReview}
+                disabled={reviewLoading || reviewNote.length > 500}
+                className={`rounded-xl px-5 py-3 text-sm font-bold text-white disabled:opacity-50 ${
+                  reviewStatus === 'approved'
+                    ? 'bg-green-600 hover:bg-green-700'
+                    : 'bg-red-600 hover:bg-red-700'
+                }`}
+              >
+                {reviewLoading
+                  ? 'Saving...'
+                  : reviewStatus === 'approved'
+                    ? 'Confirm Approval'
+                    : 'Confirm Rejection'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ======================================================
+// INFORMATION PAGE
+// ======================================================
+
+function InformationPage({ title, message, link, linkText }) {
+  return (
+    <div className="rounded-2xl border border-blue-100 bg-white p-8 shadow-sm">
+      <div className="text-4xl">ℹ️</div>
+      <h2 className="mt-4 text-xl font-extrabold text-[#173b70]">
+        {title}
+      </h2>
+      <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-500">
+        {message}
+      </p>
+
+      {link && (
+        <Link
+          to={link}
+          className="mt-5 inline-flex rounded-xl bg-[#173b70] px-5 py-3 text-sm font-bold text-white transition hover:bg-blue-800"
+        >
+          {linkText || 'Open section'}
+        </Link>
+      )}
+    </div>
+  );
+}
+
+// ======================================================
+// MAIN FINANCE SECTION DASHBOARD
+// ======================================================
+
+export default function FinanceSectionDashboard({ section }) {
+  const config = SECTION_CONFIG[section];
+
+  const [records, setRecords] = useState([]);
+  const [summary, setSummary] = useState({});
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  const [academicYears, setAcademicYears] = useState([]);
+  const [terms, setTerms] = useState([]);
+
+  const [selectedYear, setSelectedYear] = useState('');
+  const [selectedTerm, setSelectedTerm] = useState('');
+
+  const showAcademicFilters =
+    section === 'mines' || section === 'tickets';
+
+  useEffect(() => {
+    if (!showAcademicFilters) return;
+
+    let cancelled = false;
+
+    const loadAcademicOptions = async () => {
+      try {
+        const [yearsResponse, termsResponse] = await Promise.all([
+          api.get('/academic/years'),
+          api.get('/academic/terms'),
+        ]);
+
+        if (cancelled) return;
+
+        const yearsData = getResponseData(yearsResponse);
+        const termsData = getResponseData(termsResponse);
+
+        setAcademicYears(
+          extractArray(yearsData, ['years', 'academic_years'])
+        );
+
+        setTerms(
+          extractArray(termsData, ['terms', 'academic_terms'])
+        );
+      } catch (err) {
+        console.error('Loading academic options failed:', err);
+      }
+    };
+
+    loadAcademicOptions();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [showAcademicFilters]);
+
+  const loadRecords = useCallback(async () => {
+    if (!config?.endpoint || section === 'agreements') return;
+
+    setLoading(true);
+    setError('');
+
+    try {
+      const params = {};
+
+      if (selectedYear) params.academic_year_id = selectedYear;
+      if (selectedTerm) params.term_id = selectedTerm;
+
+      const response = await api.get(config.endpoint, { params });
+
+      const payload = response.data;
+      const data = getResponseData(response);
+
+      const resultRecords = Array.isArray(data)
+        ? data
+        : data?.records ||
+          data?.tickets ||
+          data?.data ||
+          (Array.isArray(payload?.data) ? payload.data : []);
+
+      setRecords(Array.isArray(resultRecords) ? resultRecords : []);
+
+      setSummary(
+        payload?.summary ||
+        payload?.stats ||
+        data?.summary ||
+        data?.stats ||
+        {}
+      );
+    } catch (err) {
+      console.error(`Loading ${section} records failed:`, err);
+
+      setError(
+        err.response?.data?.message ||
+        `Unable to load ${config.title}. Check your login and finance permissions.`
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [config, section, selectedYear, selectedTerm]);
+
+  useEffect(() => {
+    if (section === 'mines' || section === 'tickets') {
+      loadRecords();
+    }
+  }, [loadRecords, section]);
+
+  const handleYearChange = (newYear) => {
+    setSelectedYear(newYear);
+    setSelectedTerm('');
+  };
+
+  const exportLabel = [
+    selectedYear ? `Year_${selectedYear}` : 'All_Years',
+    selectedTerm ? `Term_${selectedTerm}` : 'All_Terms',
+  ].join('_');
+
+  if (!config) {
+    return (
+      <div className="rounded-2xl border border-red-200 bg-red-50 p-6 text-red-700">
+        Finance section not found.
+      </div>
+    );
+  }
+
+  return (
+    <div className="animate-fade-in space-y-7">
+      {/* HEADER */}
+      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-[#142B59] to-[#2563EB] p-6 text-white shadow-lg md:p-8">
+        <div className="relative z-10">
+          <Link
+            to="/finance/dashboard"
+            className="inline-flex items-center gap-2 text-sm font-semibold text-blue-100 transition hover:text-white"
+          >
+            ← Back to Finance Dashboard
+          </Link>
+
+          <div className="mt-6 flex items-center gap-4">
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-white/15 text-3xl">
+              {config.icon}
+            </div>
+
+            <div>
+              <span className="text-xs font-semibold tracking-widest text-blue-200">
+                SIMS FINANCE
+              </span>
+              <h1 className="mt-1 text-2xl font-extrabold md:text-3xl">
+                {config.title}
+              </h1>
+            </div>
+          </div>
+
+          <p className="mt-4 max-w-2xl text-sm leading-6 text-blue-100">
+            {config.description}
+          </p>
+        </div>
+
+        <div className="pointer-events-none absolute -right-10 -top-16 h-56 w-56 rounded-full border-[25px] border-white/5" />
+      </div>
+
+      {/* ACTION BAR */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="font-extrabold text-[#173b70]">
+            {config.title} Overview
+          </h2>
+          <p className="mt-1 text-xs text-slate-500">
+            View and manage records from the SIMS database.
+          </p>
+        </div>
+
+        {section !== 'agreements' && config.endpoint && (
+          <button
+            type="button"
+            onClick={loadRecords}
+            disabled={loading}
+            className="rounded-xl bg-[#173b70] px-5 py-2.5 text-sm font-bold text-white transition hover:bg-blue-800 disabled:opacity-50"
+          >
+            {loading ? 'Refreshing...' : '↻ Refresh'}
+          </button>
+        )}
+      </div>
+
+      {/* ACADEMIC FILTERS */}
+      {showAcademicFilters && (
+        <AcademicFilters
+          academicYears={academicYears}
+          terms={terms}
+          selectedYear={selectedYear}
+          selectedTerm={selectedTerm}
+          onYearChange={handleYearChange}
+          onTermChange={setSelectedTerm}
+        />
+      )}
+
+      {/* MINES */}
+      {section === 'mines' && (
+        <MinesDashboard
+          records={records}
+          summary={summary}
+          loading={loading}
+          error={error}
+          onRetry={loadRecords}
+          exportLabel={exportLabel}
+        />
+      )}
+
+      {/* TICKETS */}
+      {section === 'tickets' && (
+        <TicketsDashboard
+          records={records}
+          summary={summary}
+          loading={loading}
+          error={error}
+          onRetry={loadRecords}
+          exportLabel={exportLabel}
+        />
+      )}
+
+      {/* AGREEMENTS */}
+      {section === 'agreements' && (
+        <AgreementsDashboard />
+      )}
+
+      {/* TRIPS */}
+      {section === 'trips' && (
+        <InformationPage
+          title="Trip Records"
+          message="The current system stores trip completion status in Materials Checking. It does not store a separate trip payment transaction amount. These records must not be treated as collected revenue."
+          link="/animation/materials-checking"
+          linkText="Open Materials Checking"
+        />
+      )}
+
+      {/* REPORTS */}
+      {section === 'reports' && (
+        <InformationPage
+          title="Financial Reports"
+          message="The reports workspace will combine verified Mines and ticket records with payment agreement summaries. Reports will distinguish actual recorded payments from outstanding balances and parent promises."
+          link="/finance/mines"
+          linkText="View Mines Records"
+        />
+      )}
+
+      {/* RECORDS */}
+      {section === 'records' && (
+        <InformationPage
+          title="Financial Records"
+          message="Use the existing payment record dashboards to inspect Mines and ticket records. Additional financial record categories will be added when their underlying database records are available."
+          link="/finance/tickets"
+          linkText="View Ticket Records"
+        />
+      )}
+    </div>
+  );
+}

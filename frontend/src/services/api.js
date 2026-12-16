@@ -13,3 +13,10 @@ api.interceptors.request.use((config) => {
 
 export const getResponseData = (response) => response.data?.data ?? response.data;
 export default api;
+
+
+
+
+
+
+

@@ -25,12 +25,17 @@ import Users from './pages/Users';
 import Attendance from './pages/Attendance';
 import MaterialsChecking from './pages/MaterialsChecking';
 import Tickets from './pages/Tickets';
+import AnnouncementManagement from './pages/AnnouncementManagement';
+import NextTermMaterials from './pages/NextTermMaterials';
 
 import {
   AdminDashboard,
   AnimationDashboard,
-  SecretaryDashboard
+  SecretaryDashboard,
+  FinanceDashboard
 } from './pages/Dashboards';
+
+import FinanceSectionDashboard from './pages/FinanceSectionDashboard';
 
 export default function App() {
   return (
@@ -38,13 +43,25 @@ export default function App() {
       <AuthProvider>
         <Routes>
 
+          {/* ======================================
+              PUBLIC ROUTES
+          ====================================== */}
+
           <Route element={<PublicLayout />}>
             <Route path="/" element={<PublicHome />} />
             <Route path="/login" element={<Login />} />
           </Route>
 
+          {/* ======================================
+              PROTECTED ROUTES
+          ====================================== */}
+
           <Route element={<RequireAuth />}>
             <Route element={<PrivateLayout />}>
+
+              {/* ==================================
+                  ADMIN
+              ================================== */}
 
               <Route element={<RequireRole roles={['admin']} />}>
                 <Route
@@ -53,15 +70,47 @@ export default function App() {
                 />
 
                 <Route
+                  path="/admin/users"
+                  element={<Users />}
+                />
+              </Route>
+
+              {/* ==================================
+                  STUDENT MANAGEMENT
+                  ADMIN + SECRETARY
+              ================================== */}
+
+              <Route
+                element={
+                  <RequireRole roles={['admin', 'secretary']} />
+                }
+              >
+                <Route
                   path="/admin/students"
                   element={<Students />}
                 />
 
                 <Route
-                  path="/admin/users"
-                  element={<Users />}
+                  path="/secretary/students"
+                  element={<Students />}
+                />
+
+                {/* ANNOUNCEMENT MANAGEMENT */}
+                <Route
+                  path="/announcements"
+                  element={<AnnouncementManagement />}
+                />
+
+                {/* NEXT-TERM MATERIALS COLLECTION */}
+                <Route
+                  path="/next-term-materials"
+                  element={<NextTermMaterials />}
                 />
               </Route>
+
+              {/* ==================================
+                  ANIMATION
+              ================================== */}
 
               <Route element={<RequireRole roles={['animation']} />}>
                 <Route
@@ -85,20 +134,81 @@ export default function App() {
                 />
               </Route>
 
+              {/* ==================================
+                  SECRETARY
+              ================================== */}
+
               <Route element={<RequireRole roles={['secretary']} />}>
                 <Route
                   path="/secretary/dashboard"
                   element={<SecretaryDashboard />}
                 />
+              </Route>
+
+              {/* ==================================
+                  FINANCE
+                  ADMIN + FINANCE
+              ================================== */}
+
+              <Route
+                element={
+                  <RequireRole roles={['admin', 'finance']} />
+                }
+              >
+                <Route
+                  path="/finance/dashboard"
+                  element={<FinanceDashboard />}
+                />
 
                 <Route
-                  path="/secretary/students"
-                  element={<Students />}
+                  path="/finance/mines"
+                  element={
+                    <FinanceSectionDashboard section="mines" />
+                  }
+                />
+
+                <Route
+                  path="/finance/tickets"
+                  element={
+                    <FinanceSectionDashboard section="tickets" />
+                  }
+                />
+
+                <Route
+                  path="/finance/trips"
+                  element={
+                    <FinanceSectionDashboard section="trips" />
+                  }
+                />
+
+                <Route
+                  path="/finance/agreements"
+                  element={
+                    <FinanceSectionDashboard section="agreements" />
+                  }
+                />
+
+                <Route
+                  path="/finance/reports"
+                  element={
+                    <FinanceSectionDashboard section="reports" />
+                  }
+                />
+
+                <Route
+                  path="/finance/records"
+                  element={
+                    <FinanceSectionDashboard section="records" />
+                  }
                 />
               </Route>
 
             </Route>
           </Route>
+
+          {/* ======================================
+              FALLBACK
+          ====================================== */}
 
           <Route
             path="*"

@@ -6,12 +6,16 @@ const {
   TERM_MATERIALS,
   MATERIAL_PRICES,
   MINES_REQUIRED_AMOUNT,
-  TERM_TOTALS
+  TERM_TOTALS,
+  getSuggestedTicketLocation
 } = require('../config/materialConfig');
 
 const VALID_STATUS = ['OK', 'NYC'];
 
-// GET: Load students, material checking and ticket records.
+// ==========================================
+// ANIMATION: LOAD MATERIALS CHECKING
+// ==========================================
+
 exports.list = async (req, res, next) => {
   try {
     const {
@@ -56,6 +60,8 @@ exports.list = async (req, res, next) => {
           s.admission_number,
           s.first_name,
           s.last_name,
+          s.province,
+          s.district,
 
           mcs.id AS check_id,
           mcs.checked_at,
@@ -107,6 +113,11 @@ exports.list = async (req, res, next) => {
 
     for (const row of rows) {
       if (!studentsMap.has(row.enrollment_id)) {
+        const suggestedLocation = getSuggestedTicketLocation(
+          row.province,
+          row.district
+        );
+
         studentsMap.set(row.enrollment_id, {
           enrollment_id: row.enrollment_id,
           student_id: row.student_id,
@@ -114,16 +125,26 @@ exports.list = async (req, res, next) => {
           first_name: row.first_name,
           last_name: row.last_name,
 
-          check_id: row.check_id,
-          items: {},
-          paid_amounts: {},
+          // Student home location.
+          province: row.province || '',
+          district: row.district || '',
 
+          // Automatically suggested ticket destination.
+          suggested_ticket_location: suggestedLocation,
+          suggested_ticket_amount: Number(
+            TICKET_PRICES[suggestedLocation] ?? 0
+          ),
+
+          // Preserve previously saved ticket information.
           ticket_location: row.ticket_location || '',
           ticket_amount:
             row.ticket_amount === null
               ? null
               : Number(row.ticket_amount),
 
+          check_id: row.check_id,
+          items: {},
+          paid_amounts: {},
           checked_at: row.checked_at,
           checked_by_name: row.checked_by_name
         });
@@ -143,15 +164,14 @@ exports.list = async (req, res, next) => {
       }
     }
 
-    res.json({
+    return res.json({
       data: Array.from(studentsMap.values()),
       term_number: termNumber,
       materials,
-
-      // New price information for the administration dashboard.
       material_prices: MATERIAL_PRICES[termNumber] || {},
-      total_material_amount: Number(TERM_TOTALS[termNumber] || 0),
-
+      total_material_amount: Number(
+        TERM_TOTALS[termNumber] || 0
+      ),
       mines_required_amount: MINES_REQUIRED_AMOUNT,
       ticket_prices: TICKET_PRICES
     });
@@ -161,7 +181,209 @@ exports.list = async (req, res, next) => {
   }
 };
 
-// POST: Save or update material checking and ticket records.
+// ==========================================
+// FINANCE: MINES PAYMENTS
+// READ-ONLY
+// ==========================================
+
+exports.financeMines = async (req, res, next) => {
+  try {
+    const {
+      academic_year_id,
+      term_id,
+      search
+    } = req.query;
+
+    if (
+      academic_year_id &&
+      (!Number.isInteger(Number(academic_year_id)) ||
+        Number(academic_year_id) <= 0)
+    ) {
+      return res.status(400).json({
+        message: 'Invalid academic year selected.'
+      });
+    }
+
+    if (
+      term_id &&
+      (!Number.isInteger(Number(term_id)) ||
+        Number(term_id) <= 0)
+    ) {
+      return res.status(400).json({
+        message: 'Invalid term selected.'
+      });
+    }
+
+    const conditions = [];
+    const values = [];
+
+    if (academic_year_id) {
+      conditions.push('t.academic_year_id = ?');
+      values.push(Number(academic_year_id));
+    }
+
+    if (term_id) {
+      conditions.push('t.id = ?');
+      values.push(Number(term_id));
+    }
+
+    if (search && String(search).trim()) {
+      const searchValue = `%${String(search).trim()}%`;
+
+      conditions.push(`(
+        s.admission_number LIKE ?
+        OR s.first_name LIKE ?
+        OR s.last_name LIKE ?
+      )`);
+
+      values.push(
+        searchValue,
+        searchValue,
+        searchValue
+      );
+    }
+
+    const whereClause = conditions.length
+      ? `AND ${conditions.join(' AND ')}`
+      : '';
+
+    const [rows] = await db.execute(
+      `SELECT
+          mci.id AS payment_record_id,
+          e.id AS enrollment_id,
+          s.id AS student_id,
+          s.admission_number,
+          s.first_name,
+          s.last_name,
+          t.id AS term_id,
+          t.academic_year_id,
+          t.term_number,
+          mcs.checking_date,
+          mcs.checked_at,
+          mci.paid_amount,
+          mci.material_status
+
+       FROM student_material_check_items mci
+
+       INNER JOIN student_material_check_sessions mcs
+          ON mcs.id = mci.check_session_id
+
+       INNER JOIN student_enrollments e
+          ON e.id = mcs.enrollment_id
+
+       INNER JOIN students s
+          ON s.id = e.student_id
+
+       INNER JOIN terms t
+          ON t.id = mcs.term_id
+
+       WHERE mci.material_key = 'enter_mines'
+
+         ${whereClause}
+
+         AND NOT EXISTS (
+           SELECT 1
+           FROM student_material_check_sessions newer_session
+
+           INNER JOIN student_material_check_items newer_item
+              ON newer_item.check_session_id = newer_session.id
+              AND newer_item.material_key = 'enter_mines'
+
+           WHERE newer_session.enrollment_id = mcs.enrollment_id
+             AND newer_session.term_id = mcs.term_id
+             AND (
+               newer_session.checking_date > mcs.checking_date
+               OR (
+                 newer_session.checking_date = mcs.checking_date
+                 AND newer_session.id > mcs.id
+               )
+             )
+         )
+
+       ORDER BY s.first_name ASC, s.last_name ASC`,
+      values
+    );
+
+    const payments = rows.map((row) => {
+      const paidAmount = Number(row.paid_amount || 0);
+
+      const balance = Math.max(
+        MINES_REQUIRED_AMOUNT - paidAmount,
+        0
+      );
+
+      let progressStatus = 'red';
+
+      if (paidAmount >= 85000) {
+        progressStatus = 'green';
+      } else if (paidAmount >= 55000) {
+        progressStatus = 'yellow';
+      }
+
+      return {
+        payment_record_id: row.payment_record_id,
+        enrollment_id: row.enrollment_id,
+        student_id: row.student_id,
+        admission_number: row.admission_number,
+        first_name: row.first_name,
+        last_name: row.last_name,
+        full_name: `${row.first_name} ${row.last_name}`,
+        academic_year_id: row.academic_year_id,
+        term_id: row.term_id,
+        term_number: Number(row.term_number),
+        checking_date: row.checking_date,
+        checked_at: row.checked_at,
+        paid_amount: paidAmount,
+        required_amount: MINES_REQUIRED_AMOUNT,
+        balance,
+        material_status: row.material_status,
+        progress_percentage: Math.min(
+          (paidAmount / MINES_REQUIRED_AMOUNT) * 100,
+          100
+        ),
+        progress_status: progressStatus
+      };
+    });
+
+    const summary = payments.reduce(
+      (result, payment) => {
+        result.student_count++;
+        result.total_paid += payment.paid_amount;
+        result.total_balance += payment.balance;
+
+        if (payment.material_status === 'OK') {
+          result.completed++;
+        } else {
+          result.not_completed++;
+        }
+
+        return result;
+      },
+      {
+        student_count: 0,
+        completed: 0,
+        not_completed: 0,
+        total_paid: 0,
+        total_balance: 0
+      }
+    );
+
+    return res.json({
+      data: payments,
+      summary,
+      mines_required_amount: MINES_REQUIRED_AMOUNT
+    });
+
+  } catch (error) {
+    console.error('Finance Mines error:', error);
+    next(error);
+  }
+};
+
+// ==========================================
+// ANIMATION: SAVE MATERIALS CHECKING
+// ==========================================
+
 exports.save = async (req, res, next) => {
   let connection;
 
@@ -210,7 +432,6 @@ exports.save = async (req, res, next) => {
 
     const enrollmentIds = new Set();
 
-    // Validate submitted records.
     for (const record of records) {
       if (
         !record.enrollment_id ||
@@ -230,7 +451,9 @@ exports.save = async (req, res, next) => {
 
       enrollmentIds.add(String(record.enrollment_id));
 
-      const rawAmount = record.paid_amounts?.enter_mines ?? 0;
+      const rawAmount =
+        record.paid_amounts?.enter_mines ?? 0;
+
       const amount = Number(rawAmount);
 
       if (
@@ -244,7 +467,6 @@ exports.save = async (req, res, next) => {
         });
       }
 
-      // Validate ticket location.
       const ticketLocation = record.ticket_location || '';
 
       if (
@@ -259,11 +481,8 @@ exports.save = async (req, res, next) => {
         });
       }
 
-      // Validate material statuses.
       for (const key of allowedMaterials) {
-        if (key === 'enter_mines') {
-          continue;
-        }
+        if (key === 'enter_mines') continue;
 
         if (!VALID_STATUS.includes(record.items[key])) {
           return res.status(400).json({
@@ -277,7 +496,6 @@ exports.save = async (req, res, next) => {
     await connection.beginTransaction();
 
     for (const record of records) {
-      // Verify the student enrollment.
       const [enrollments] = await connection.execute(
         `SELECT id
          FROM student_enrollments
@@ -302,11 +520,9 @@ exports.save = async (req, res, next) => {
         record.paid_amounts?.enter_mines ?? 0
       );
 
-      // Calculate MINES status using the new 110,000 FRW requirement.
       const minesStatus =
         amount >= MINES_REQUIRED_AMOUNT ? 'OK' : 'NYC';
 
-      // Create or retrieve the checking session.
       await connection.execute(
         `INSERT INTO student_material_check_sessions
           (term_id, checking_date, enrollment_id, checked_by)
@@ -341,7 +557,6 @@ exports.save = async (req, res, next) => {
 
       const sessionId = sessions[0].id;
 
-      // Save each material and its status.
       for (const key of allowedMaterials) {
         const status =
           key === 'enter_mines'
@@ -373,7 +588,6 @@ exports.save = async (req, res, next) => {
         );
       }
 
-      // Save or update the student's ticket.
       const ticketLocation = record.ticket_location || '';
 
       if (ticketLocation) {
@@ -410,7 +624,7 @@ exports.save = async (req, res, next) => {
 
     await connection.commit();
 
-    res.json({
+    return res.json({
       message: 'Student materials checking and tickets saved successfully.',
       saved_records: records.length
     });

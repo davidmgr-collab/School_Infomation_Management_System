@@ -5,16 +5,21 @@ const {
   TICKET_PRICES
 } = require('../config/materialConfig');
 
-// GET: Retrieve saved student tickets.
-exports.list = async (req, res, next) => {
+// ==========================================
+// SHARED TICKET RECORD RETRIEVAL
+// ==========================================
+
+async function retrieveTickets(req, res, next, options = {}) {
   try {
     const {
       academic_year_id,
       term_id,
-      location
+      location,
+      search
     } = req.query;
 
-    // Validate academic year.
+    const ignoreTerm = options.ignoreTerm === true;
+
     if (
       academic_year_id &&
       (!Number.isInteger(Number(academic_year_id)) ||
@@ -25,8 +30,10 @@ exports.list = async (req, res, next) => {
       });
     }
 
-    // Validate term.
+    // Animation validates and uses the selected term.
+    // Finance does not use an academic term filter.
     if (
+      !ignoreTerm &&
       term_id &&
       (!Number.isInteger(Number(term_id)) ||
         Number(term_id) <= 0)
@@ -36,7 +43,6 @@ exports.list = async (req, res, next) => {
       });
     }
 
-    // Validate location.
     if (
       location &&
       location !== 'all' &&
@@ -58,14 +64,32 @@ exports.list = async (req, res, next) => {
       values.push(Number(academic_year_id));
     }
 
-    if (term_id) {
+    // Only Animation applies the academic term filter.
+    if (!ignoreTerm && term_id) {
       conditions.push('st.term_id = ?');
       values.push(Number(term_id));
     }
 
+    // Both Animation and Finance can filter by location.
     if (location && location !== 'all') {
       conditions.push('st.location = ?');
       values.push(location);
+    }
+
+    if (search && String(search).trim()) {
+      const searchValue = `%${String(search).trim()}%`;
+
+      conditions.push(`(
+        s.admission_number LIKE ?
+        OR s.first_name LIKE ?
+        OR s.last_name LIKE ?
+      )`);
+
+      values.push(
+        searchValue,
+        searchValue,
+        searchValue
+      );
     }
 
     const whereClause = conditions.length
@@ -111,17 +135,24 @@ exports.list = async (req, res, next) => {
       values
     );
 
-    const totalTickets = tickets.length;
+    const data = tickets.map((ticket) => ({
+      ...ticket,
+      amount: Number(ticket.amount || 0),
+      ticket_location: ticket.location,
+      ticket_amount: Number(ticket.amount || 0),
+      full_name: `${ticket.first_name} ${ticket.last_name}`
+    }));
 
-    const totalAmount = tickets.reduce(
-      (total, ticket) =>
-        total + Number(ticket.amount || 0),
+    const totalTickets = data.length;
+
+    const totalAmount = data.reduce(
+      (total, ticket) => total + ticket.amount,
       0
     );
 
     const locationSummary = {};
 
-    for (const ticket of tickets) {
+    for (const ticket of data) {
       const ticketLocation = ticket.location;
 
       if (!locationSummary[ticketLocation]) {
@@ -133,20 +164,11 @@ exports.list = async (req, res, next) => {
       }
 
       locationSummary[ticketLocation].ticket_count++;
-
-      locationSummary[ticketLocation].total_amount +=
-        Number(ticket.amount || 0);
+      locationSummary[ticketLocation].total_amount += ticket.amount;
     }
 
     return res.json({
-      data: tickets.map((ticket) => ({
-        ...ticket,
-        amount: Number(ticket.amount || 0),
-        ticket_location: ticket.location,
-        ticket_amount: Number(ticket.amount || 0),
-        full_name:
-          `${ticket.first_name} ${ticket.last_name}`
-      })),
+      data,
 
       summary: {
         total_tickets: totalTickets,
@@ -161,4 +183,25 @@ exports.list = async (req, res, next) => {
     console.error('Tickets controller error:', error);
     next(error);
   }
+}
+
+// ==========================================
+// ANIMATION: EXISTING TICKETS
+// Keeps Academic Year + Academic Term filters
+// ==========================================
+
+exports.list = (req, res, next) => {
+  return retrieveTickets(req, res, next);
+};
+
+// ==========================================
+// FINANCE: READ-ONLY TICKETS
+// Uses Academic Year + Location + Search
+// Does NOT filter by Academic Term
+// ==========================================
+
+exports.financeList = (req, res, next) => {
+  return retrieveTickets(req, res, next, {
+    ignoreTerm: true
+  });
 };

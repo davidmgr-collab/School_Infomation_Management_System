@@ -2,55 +2,130 @@
 import { useEffect, useState } from 'react';
 import api, { getResponseData } from '../services/api';
 
+const INITIAL_FORM = {
+  full_name: '',
+  username: '',
+  email: '',
+  password: '',
+  role: 'secretary'
+};
+
+const ROLE_STYLES = {
+  admin: 'border-blue-200 bg-blue-100 text-blue-800',
+  animation: 'border-purple-200 bg-purple-100 text-purple-800',
+  secretary: 'border-orange-200 bg-orange-100 text-orange-800',
+  finance: 'border-emerald-200 bg-emerald-100 text-emerald-800'
+};
+
 export default function Users() {
   const [users, setUsers] = useState([]);
-  const [form, setForm] = useState({
-    full_name: '',
-    username: '',
-    email: '',
-    password: '',
-    role: 'secretary'
-  });
+  const [form, setForm] = useState({ ...INITIAL_FORM });
   const [message, setMessage] = useState('');
+  const [messageType, setMessageType] = useState('info');
+  const [loading, setLoading] = useState(false);
 
-  const load = () =>
-    api.get('/users').then(r => setUsers(getResponseData(r)));
+  const load = async () => {
+    const response = await api.get('/users');
+    setUsers(getResponseData(response));
+  };
 
   useEffect(() => {
-    load().catch(() => setMessage('Could not load users.'));
+    load().catch(() => {
+      setMessage('Could not load users.');
+      setMessageType('error');
+    });
   }, []);
+
+  const updateForm = (field, value) => {
+    setForm(previous => ({
+      ...previous,
+      [field]: value
+    }));
+  };
 
   const create = async e => {
     e.preventDefault();
     setMessage('');
 
+    const payload = {
+      ...form,
+      full_name: form.full_name.trim(),
+      username: form.username.trim(),
+      email: form.email.trim().toLowerCase()
+    };
+
+    if (
+      !payload.full_name ||
+      !payload.username ||
+      !payload.password ||
+      !payload.role
+    ) {
+      setMessage('Please complete all required fields.');
+      setMessageType('error');
+      return;
+    }
+
+    if (payload.username.length < 3) {
+      setMessage('Username must contain at least 3 characters.');
+      setMessageType('error');
+      return;
+    }
+
+    if (payload.password.length < 8) {
+      setMessage('Password must contain at least 8 characters.');
+      setMessageType('error');
+      return;
+    }
+
+    if (
+      payload.email &&
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payload.email)
+    ) {
+      setMessage('Please enter a valid email address.');
+      setMessageType('error');
+      return;
+    }
+
+    setLoading(true);
+
     try {
-      await api.post('/users', form);
+      await api.post('/users', payload);
 
-      setForm({
-        full_name: '',
-        username: '',
-        email: '',
-        password: '',
-        role: 'secretary'
-      });
-
+      setForm({ ...INITIAL_FORM });
       await load();
-      setMessage('User created.');
+
+      setMessage('User account created successfully.');
+      setMessageType('success');
+
     } catch (err) {
-      setMessage(err.response?.data?.message || 'Could not create user.');
+      setMessage(
+        err.response?.data?.message || 'Could not create user.'
+      );
+      setMessageType('error');
+
+    } finally {
+      setLoading(false);
     }
   };
 
-  const toggle = async u => {
+  const toggle = async user => {
+    setMessage('');
+
     try {
-      await api.patch(`/users/${u.id}/status`, {
-        status: u.status === 'active' ? 'inactive' : 'active'
+      await api.patch(`/users/${user.id}/status`, {
+        status: user.status === 'active' ? 'inactive' : 'active'
       });
 
       await load();
+
+      setMessage('User status updated successfully.');
+      setMessageType('success');
+
     } catch (err) {
-      setMessage(err.response?.data?.message || 'Could not update user.');
+      setMessage(
+        err.response?.data?.message || 'Could not update user.'
+      );
+      setMessageType('error');
     }
   };
 
@@ -98,24 +173,28 @@ export default function Users() {
 
         <form onSubmit={create} className="p-5 sm:p-6">
           <div className="grid gap-5 md:grid-cols-2">
+
             <div>
-              <label className="form-label">Full Name</label>
+              <label className="form-label">Full Name *</label>
               <input
                 className="field rounded-xl border-slate-200 bg-white transition-all focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
                 placeholder="Enter full name"
                 value={form.full_name}
-                onChange={e => setForm({...form, full_name: e.target.value})}
+                onChange={e => updateForm('full_name', e.target.value)}
+                maxLength={120}
                 required
               />
             </div>
 
             <div>
-              <label className="form-label">Username</label>
+              <label className="form-label">Username *</label>
               <input
                 className="field rounded-xl border-slate-200 bg-white transition-all focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
                 placeholder="Enter username"
                 value={form.username}
-                onChange={e => setForm({...form, username: e.target.value})}
+                onChange={e => updateForm('username', e.target.value)}
+                minLength={3}
+                maxLength={60}
                 required
               />
             </div>
@@ -127,43 +206,49 @@ export default function Users() {
                 type="email"
                 placeholder="Enter email address (optional)"
                 value={form.email}
-                onChange={e => setForm({...form, email: e.target.value})}
+                onChange={e => updateForm('email', e.target.value)}
+                maxLength={150}
               />
             </div>
 
             <div>
-              <label className="form-label">Temporary Password</label>
+              <label className="form-label">Temporary Password *</label>
               <input
                 className="field rounded-xl border-slate-200 bg-white transition-all focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
                 type="password"
-                minLength="8"
+                minLength={8}
                 placeholder="Minimum 8 characters"
                 value={form.password}
-                onChange={e => setForm({...form, password: e.target.value})}
+                onChange={e => updateForm('password', e.target.value)}
                 required
               />
             </div>
 
             <div>
-              <label className="form-label">User Role</label>
+              <label className="form-label">User Role *</label>
               <select
                 className="field rounded-xl border-slate-200 bg-white transition-all focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
                 value={form.role}
-                onChange={e => setForm({...form, role: e.target.value})}
+                onChange={e => updateForm('role', e.target.value)}
+                required
               >
                 <option value="animation">Animation</option>
                 <option value="secretary">Secretary</option>
+                <option value="finance">Finance / Econome</option>
                 <option value="admin">Admin</option>
               </select>
             </div>
+
           </div>
 
           <div className="mt-6 flex flex-wrap items-center gap-4 border-t border-slate-100 pt-5">
             <button
-              className="btn-primary inline-flex min-h-11 items-center justify-center gap-2 rounded-xl px-6 shadow-md transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg"
+              type="submit"
+              disabled={loading}
+              className="btn-primary inline-flex min-h-11 items-center justify-center gap-2 rounded-xl px-6 shadow-md transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg disabled:cursor-not-allowed disabled:opacity-60"
             >
               <span>+</span>
-              Create User
+              {loading ? 'Creating...' : 'Create User'}
             </button>
 
             <p className="text-xs text-slate-400">
@@ -172,7 +257,13 @@ export default function Users() {
           </div>
 
           {message && (
-            <div className="mt-4 rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm font-semibold text-navy">
+            <div className={`mt-4 rounded-xl border p-4 text-sm font-semibold ${
+              messageType === 'success'
+                ? 'border-green-200 bg-green-50 text-green-800'
+                : messageType === 'error'
+                ? 'border-red-200 bg-red-50 text-red-700'
+                : 'border-blue-200 bg-blue-50 text-navy'
+            }`}>
               {message}
             </div>
           )}
@@ -235,13 +326,12 @@ export default function Users() {
 
                   <td className="p-4">
                     <span className={`inline-flex rounded-full px-3 py-1.5 text-xs font-extrabold capitalize ${
-                      u.role === 'admin'
-                        ? 'border border-blue-200 bg-blue-100 text-blue-800'
-                        : u.role === 'animation'
-                        ? 'border border-purple-200 bg-purple-100 text-purple-800'
-                        : 'border border-orange-200 bg-orange-100 text-orange-800'
+                      ROLE_STYLES[u.role] ||
+                      'border border-slate-200 bg-slate-100 text-slate-700'
                     }`}>
-                      {u.role}
+                      {u.role === 'finance'
+                        ? 'Finance / Econome'
+                        : u.role}
                     </span>
                   </td>
 
@@ -260,6 +350,7 @@ export default function Users() {
 
                   <td className="p-4 text-center">
                     <button
+                      type="button"
                       className={`rounded-xl px-4 py-2 text-xs font-extrabold transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md ${
                         u.status === 'active'
                           ? 'border border-red-200 bg-red-50 text-red-700 hover:bg-red-100'

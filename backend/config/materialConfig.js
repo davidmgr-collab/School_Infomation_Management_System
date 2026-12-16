@@ -4,10 +4,61 @@ const TICKET_PRICES = {
   Byumba: 4500,
   Kigali: 5500,
   Musanze: 9000,
-  Nyagatare: 5000
+  Nyagatare: 5000,
+  'Take Motorcycle': 0
 };
 
-// Material requirements for each term.
+// ==========================================
+// TICKET DESTINATION ROUTING
+// ==========================================
+
+function normalizeLocation(value) {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function getSuggestedTicketLocation(province, district) {
+  const provinceName = normalizeLocation(province);
+  const districtName = normalizeLocation(district);
+
+  if (districtName === 'nyagatare') {
+    return 'Nyagatare';
+  }
+
+  if (districtName === 'gicumbi') {
+    return 'Gicumbi';
+  }
+
+  if (
+    provinceName === 'kigali' ||
+    provinceName === 'kigali city'
+  ) {
+    return 'Kigali';
+  }
+
+  if (
+    provinceName === 'southern province' ||
+    provinceName === 'south'
+  ) {
+    return 'Kigali';
+  }
+
+  if (
+    provinceName === 'northern province' ||
+    provinceName === 'north'
+  ) {
+    return 'Musanze';
+  }
+
+  return 'Take Motorcycle';
+}
+
+// ==========================================
+// MATERIAL REQUIREMENTS
+// ==========================================
+
 const TERM_MATERIALS = {
   1: [
     'ram',
@@ -37,7 +88,6 @@ const TERM_MATERIALS = {
 };
 
 // Prices are in Rwandan Francs (FRW).
-// NET and DECISION are currently included at no additional charge.
 const MATERIAL_PRICES = {
   1: {
     ram: 7000,
@@ -47,7 +97,7 @@ const MATERIAL_PRICES = {
     isahane: 1000,
     igikombe: 1000,
     ph: 3500,
-    net: 0,
+    net: 6000,
     enter_mines: 110000,
     decision: 0
   },
@@ -69,7 +119,7 @@ const MATERIAL_PRICES = {
 const MINES_REQUIRED_AMOUNT = 110000;
 
 const TERM_TOTALS = {
-  1: 125500,
+  1: 131500,
   2: 133500,
   3: 113500
 };
@@ -79,5 +129,7 @@ module.exports = {
   TERM_MATERIALS,
   MATERIAL_PRICES,
   MINES_REQUIRED_AMOUNT,
-  TERM_TOTALS
+  TERM_TOTALS,
+  getSuggestedTicketLocation
 };
+

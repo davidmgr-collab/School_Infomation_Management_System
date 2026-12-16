@@ -198,3 +198,46 @@ CREATE TABLE IF NOT EXISTS student_material_check_items (
       REFERENCES student_material_check_sessions(id)
       ON DELETE CASCADE
 ) ENGINE=InnoDB;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+SELECT COUNT(*) AS total_students FROM students;
+
+SELECT COUNT(*) AS total_enrollments
+FROM student_enrollments;
+
+SELECT COUNT(*) AS total_check_sessions
+FROM student_material_check_sessions;
+
+SELECT COUNT(*) AS total_check_items
+FROM student_material_check_items;
+
+SELECT COUNT(*) AS total_tickets
+FROM student_tickets;
+
+
+
+
+
+
+

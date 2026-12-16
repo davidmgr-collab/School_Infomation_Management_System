@@ -452,3 +452,37 @@ select:focus-visible {
     min-height: 42px;
   }
 }
+/* ========================================
+   ANNOUNCEMENT PUBLISH BUTTON FIX
+======================================== */
+
+.btn-publish-announcement {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 8px !important;
+  min-height: 46px !important;
+  padding: 11px 20px !important;
+  background: #f59e0b !important;
+  color: #ffffff !important;
+  border: 1px solid #f59e0b !important;
+  border-radius: 12px !important;
+  font-size: 14px !important;
+  font-weight: 700 !important;
+  line-height: 1.5 !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+  cursor: pointer;
+  box-shadow: 0 5px 14px rgba(245, 158, 11, 0.2);
+  transition: all 0.2s ease;
+}
+
+.btn-publish-announcement:hover {
+  background: #d97706 !important;
+  border-color: #d97706 !important;
+}
+
+.btn-publish-announcement:disabled {
+  opacity: 0.5 !important;
+  cursor: not-allowed !important;
+}

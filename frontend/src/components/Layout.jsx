@@ -23,23 +23,20 @@ export function PublicLayout() {
           </Link>
 
           <nav className="flex flex-wrap items-center gap-2 text-sm font-semibold">
-            <Link
-              to="/login?role=admin"
-              className="rounded-lg px-4 py-2 transition hover:bg-white/10 hover:text-orange-300"
-            >
+            <Link to="/login?role=admin" className="rounded-lg px-4 py-2 transition hover:bg-white/10 hover:text-orange-300">
               Admin
             </Link>
-            <Link
-              to="/login?role=animation"
-              className="rounded-lg px-4 py-2 transition hover:bg-white/10 hover:text-orange-300"
-            >
+
+            <Link to="/login?role=animation" className="rounded-lg px-4 py-2 transition hover:bg-white/10 hover:text-orange-300">
               Animation
             </Link>
-            <Link
-              to="/login?role=secretary"
-              className="rounded-lg px-4 py-2 transition hover:bg-white/10 hover:text-orange-300"
-            >
+
+            <Link to="/login?role=secretary" className="rounded-lg px-4 py-2 transition hover:bg-white/10 hover:text-orange-300">
               Secretary
+            </Link>
+
+            <Link to="/login?role=finance" className="rounded-lg px-4 py-2 transition hover:bg-white/10 hover:text-orange-300">
+              Finance
             </Link>
           </nav>
         </div>
@@ -62,23 +59,32 @@ export function PrivateLayout() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
 
-  const links =
-    user?.role === 'admin'
-      ? [
-          ['/admin/dashboard', 'Dashboard'],
-          ['/admin/students', 'Students'],
-          ['/admin/users', 'Users']
-        ]
-      : user?.role === 'animation'
-      ? [
-          ['/animation/dashboard', 'Dashboard'],
-          ['/animation/attendance', 'Attendance'],
-          ['/animation/tickets', 'View Tickets']
-        ]
-      : [
-          ['/secretary/dashboard', 'Dashboard'],
-          ['/secretary/students', 'Students']
-        ];
+  const roleLinks = {
+    admin: [
+      ['/admin/dashboard', 'Dashboard'],
+      ['/admin/students', 'Students'],
+      ['/admin/users', 'Users'],
+      ['/admin/finance', 'Finance']
+    ],
+
+    animation: [
+      ['/animation/dashboard', 'Dashboard'],
+      ['/animation/attendance', 'Attendance'],
+      ['/animation/materials-checking', 'Materials Checking'],
+      ['/animation/tickets', 'View Tickets']
+    ],
+
+    secretary: [
+      ['/secretary/dashboard', 'Dashboard'],
+      ['/secretary/students', 'Students']
+    ],
+
+    finance: [
+      ['/finance/dashboard', 'Dashboard']
+    ]
+  };
+
+  const links = roleLinks[user?.role] || [];
 
   return (
     <div className="min-h-screen bg-slate-100 md:flex">
