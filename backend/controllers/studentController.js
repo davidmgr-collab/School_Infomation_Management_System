@@ -30,7 +30,6 @@ const normalizeDate = (value) => {
   if (!value) return null;
 
   const dateString = String(value).trim();
-
   const match = dateString.match(/^(\d{4})-(\d{2})-(\d{2})/);
 
   if (!match) return null;
@@ -90,31 +89,24 @@ const validateStudent = (body) => {
   };
 
   if (!data.first_name || !data.last_name) {
-    return {
-      error: 'First name and last name are required.'
-    };
+    return { error: 'First name and last name are required.' };
   }
 
   if (data.first_name.length > 80 || data.last_name.length > 80) {
-    return {
-      error: 'Student names cannot exceed 80 characters.'
-    };
+    return { error: 'Student names cannot exceed 80 characters.' };
   }
 
   if (!VALID_GENDERS.includes(data.gender)) {
-    return {
-      error: 'Please select a valid gender.'
-    };
+    return { error: 'Please select a valid gender.' };
   }
 
   if (body.date_of_birth && !data.date_of_birth) {
-    return {
-      error: 'Please enter a valid date of birth.'
-    };
+    return { error: 'Please enter a valid date of birth.' };
   }
 
   if (data.date_of_birth) {
     const today = new Date();
+
     const todayString = [
       today.getFullYear(),
       String(today.getMonth() + 1).padStart(2, '0'),
@@ -122,22 +114,16 @@ const validateStudent = (body) => {
     ].join('-');
 
     if (data.date_of_birth > todayString) {
-      return {
-        error: 'Date of birth cannot be in the future.'
-      };
+      return { error: 'Date of birth cannot be in the future.' };
     }
   }
 
   if (!data.province || !data.district) {
-    return {
-      error: 'Province and district are required.'
-    };
+    return { error: 'Province and district are required.' };
   }
 
   if (!VALID_PRIMARY_CONTACTS.includes(data.primary_whatsapp_contact)) {
-    return {
-      error: 'Please select a valid primary WhatsApp contact.'
-    };
+    return { error: 'Please select a valid primary WhatsApp contact.' };
   }
 
   const selectedPhone = {
@@ -161,9 +147,7 @@ const validateStudent = (body) => {
 
   for (const phone of phoneFields) {
     if (phone && !/^\+?[0-9\s()-]{7,20}$/.test(phone)) {
-      return {
-        error: 'Please enter valid phone numbers.'
-      };
+      return { error: 'Please enter valid phone numbers.' };
     }
   }
 
@@ -172,9 +156,7 @@ const validateStudent = (body) => {
     !Number.isInteger(Number(data.academic_year_id)) ||
     Number(data.academic_year_id) <= 0
   ) {
-    return {
-      error: 'Please select a valid academic year.'
-    };
+    return { error: 'Please select a valid academic year.' };
   }
 
   if (
@@ -182,15 +164,11 @@ const validateStudent = (body) => {
     !Number.isInteger(Number(data.combination_id)) ||
     Number(data.combination_id) <= 0
   ) {
-    return {
-      error: 'Please select a valid combination.'
-    };
+    return { error: 'Please select a valid combination.' };
   }
 
   if (data.address && data.address.length > 255) {
-    return {
-      error: 'Address cannot exceed 255 characters.'
-    };
+    return { error: 'Address cannot exceed 255 characters.' };
   }
 
   return {
@@ -209,10 +187,7 @@ const validateStudent = (body) => {
 const generateAdmissionNumber = async (connection) => {
   const [lockRows] = await connection.execute(
     'SELECT GET_LOCK(?, ?) AS acquired',
-    [
-      ADMISSION_LOCK_NAME,
-      ADMISSION_LOCK_TIMEOUT
-    ]
+    [ADMISSION_LOCK_NAME, ADMISSION_LOCK_TIMEOUT]
   );
 
   if (!lockRows.length || Number(lockRows[0].acquired) !== 1) {
@@ -271,6 +246,7 @@ const validateEnrollment = async (
 
 // ==========================================
 // HELPER: SELECT STUDENTS
+// TiDB-compatible enrollment selection
 // ==========================================
 
 const SELECT_STUDENTS = `
@@ -311,16 +287,40 @@ const SELECT_STUDENTS = `
 
   FROM students s
 
-  LEFT JOIN student_enrollments e
-    ON e.id = (
-      SELECT e2.id
-      FROM student_enrollments e2
-      WHERE e2.student_id = s.id
-      ORDER BY
-        CASE WHEN e2.status = 'active' THEN 0 ELSE 1 END,
-        e2.id DESC
-      LIMIT 1
-    )
+  LEFT JOIN (
+    SELECT
+      ranked.id,
+      ranked.student_id,
+      ranked.academic_year_id,
+      ranked.combination_id,
+      ranked.enrollment_date,
+      ranked.status
+
+    FROM (
+      SELECT
+        e1.id,
+        e1.student_id,
+        e1.academic_year_id,
+        e1.combination_id,
+        e1.enrollment_date,
+        e1.status,
+
+        ROW_NUMBER() OVER (
+          PARTITION BY e1.student_id
+          ORDER BY
+            CASE
+              WHEN e1.status = 'active' THEN 0
+              ELSE 1
+            END,
+            e1.id DESC
+        ) AS row_num
+
+      FROM student_enrollments e1
+    ) ranked
+
+    WHERE ranked.row_num = 1
+
+  ) e ON e.student_id = s.id
 `;
 
 // ==========================================
@@ -365,8 +365,6 @@ exports.create = async (req, res, next) => {
 
     await connection.beginTransaction();
     transactionStarted = true;
-
-    // Validate selected academic records.
 
     await validateEnrollment(
       connection,
@@ -574,9 +572,6 @@ exports.update = async (req, res, next) => {
       data.combination_id
     );
 
-    // Update student information.
-    // Admission number and student ID remain unchanged.
-
     await connection.execute(
       `UPDATE students
        SET
@@ -618,7 +613,8 @@ exports.update = async (req, res, next) => {
       ]
     );
 
-    // Update the current active enrollment.
+    // Update current active enrollment.
+
     const [enrollments] = await connection.execute(
       `SELECT id
        FROM student_enrollments
@@ -642,6 +638,7 @@ exports.update = async (req, res, next) => {
           enrollments[0].id
         ]
       );
+
     } else {
       await connection.execute(
         `INSERT INTO student_enrollments (
@@ -730,7 +727,7 @@ exports.remove = async (req, res, next) => {
       [studentId]
     );
 
-    // Deactivate the student's current enrollment.
+    // Deactivate current enrollment.
 
     await connection.execute(
       `UPDATE student_enrollments
