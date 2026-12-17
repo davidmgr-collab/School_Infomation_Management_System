@@ -278,9 +278,6 @@ const generateStudentId = async (connection) => {
 const generateEnrollmentId = async (connection) => {
   const sequenceName = 'student_enrollments';
 
-  // Create the enrollment sequence if it does not exist.
-  // Existing sequence values are preserved.
-
   await connection.execute(
     `INSERT INTO sims_id_sequences (
       sequence_name,
@@ -290,8 +287,6 @@ const generateEnrollmentId = async (connection) => {
       sequence_name = VALUES(sequence_name)`,
     [sequenceName]
   );
-
-  // Lock the sequence row inside the transaction.
 
   const [sequenceRows] = await connection.execute(
     `SELECT last_id
@@ -307,20 +302,13 @@ const generateEnrollmentId = async (connection) => {
     );
   }
 
-  // Check the highest existing enrollment ID.
-
   const [maxRows] = await connection.execute(
     `SELECT COALESCE(MAX(id), 0) AS highest_id
      FROM student_enrollments`
   );
 
-  const currentSequence = Number(
-    sequenceRows[0].last_id || 0
-  );
-
-  const highestEnrollmentId = Number(
-    maxRows[0].highest_id || 0
-  );
+  const currentSequence = Number(sequenceRows[0].last_id || 0);
+  const highestEnrollmentId = Number(maxRows[0].highest_id || 0);
 
   if (
     !Number.isSafeInteger(currentSequence) ||
@@ -328,8 +316,6 @@ const generateEnrollmentId = async (connection) => {
   ) {
     throw new Error('Invalid enrollment ID sequence value.');
   }
-
-  // Generate an ID greater than both values.
 
   const enrollmentId =
     Math.max(currentSequence, highestEnrollmentId) + 1;
@@ -340,8 +326,6 @@ const generateEnrollmentId = async (connection) => {
   ) {
     throw new Error('The enrollment ID limit has been reached.');
   }
-
-  // Save the new enrollment sequence value.
 
   await connection.execute(
     `UPDATE sims_id_sequences
@@ -389,7 +373,7 @@ const validateEnrollment = async (
 
 // ==========================================
 // HELPER: SELECT STUDENTS
-// TiDB-compatible enrollment selection
+// Includes level and combination names
 // ==========================================
 
 const SELECT_STUDENTS = `
@@ -425,6 +409,9 @@ const SELECT_STUDENTS = `
     e.id AS enrollment_id,
     e.academic_year_id,
     e.combination_id,
+    c.combination_name,
+    c.level_id,
+    l.level_name,
     e.enrollment_date,
     e.status AS enrollment_status
 
@@ -464,6 +451,12 @@ const SELECT_STUDENTS = `
     WHERE ranked.row_num = 1
 
   ) e ON e.student_id = s.id
+
+  LEFT JOIN combinations c
+    ON c.id = e.combination_id
+
+  LEFT JOIN levels l
+    ON l.id = c.level_id
 `;
 
 // ==========================================
@@ -509,32 +502,21 @@ exports.create = async (req, res, next) => {
     await connection.beginTransaction();
     transactionStarted = true;
 
-    // Validate academic year and combination.
-
     await validateEnrollment(
       connection,
       data.academic_year_id,
       data.combination_id
     );
 
-    // Generate a safe student ID.
-
     const studentId = await generateStudentId(connection);
-
-    // Generate admission number.
 
     const admission_number =
       await generateAdmissionNumber(connection);
 
     admissionLockAcquired = true;
 
-    // Generate a safe enrollment ID.
-
     const enrollmentId =
       await generateEnrollmentId(connection);
-
-    // Insert student with explicit ID.
-    // students.id is NOT AUTO_INCREMENT in TiDB.
 
     await connection.execute(
       `INSERT INTO students (
@@ -580,9 +562,6 @@ exports.create = async (req, res, next) => {
         data.address
       ]
     );
-
-    // Insert enrollment with explicit ID.
-    // student_enrollments.id is NOT AUTO_INCREMENT.
 
     await connection.execute(
       `INSERT INTO student_enrollments (
@@ -651,6 +630,7 @@ exports.create = async (req, res, next) => {
 
 // ==========================================
 // UPDATE STUDENT
+// OPTION A: PRESERVE ENROLLMENT HISTORY
 // ==========================================
 
 exports.update = async (req, res, next) => {
@@ -702,6 +682,8 @@ exports.update = async (req, res, next) => {
       data.combination_id
     );
 
+    // Update the student's personal information.
+
     await connection.execute(
       `UPDATE students
        SET
@@ -743,35 +725,49 @@ exports.update = async (req, res, next) => {
       ]
     );
 
-    // Update current active enrollment.
+    // OPTION A:
+    // Find an enrollment for this student in the selected
+    // academic year, regardless of its current status.
+    //
+    // This prevents duplicate uq_student_year errors.
+    // Previous academic-year enrollment records remain unchanged.
 
     const [enrollments] = await connection.execute(
       `SELECT id
        FROM student_enrollments
        WHERE student_id = ?
-         AND status = 'active'
+         AND academic_year_id = ?
        ORDER BY id DESC
        LIMIT 1
        FOR UPDATE`,
-      [studentId]
+      [
+        studentId,
+        data.academic_year_id
+      ]
     );
 
     if (enrollments.length) {
+      // An enrollment already exists for this academic year.
+      // Reuse it, update its combination, and reactivate it.
+
       await connection.execute(
         `UPDATE student_enrollments
-         SET academic_year_id = ?,
-             combination_id = ?
+         SET
+           combination_id = ?,
+           status = 'active'
          WHERE id = ?`,
         [
-          data.academic_year_id,
           data.combination_id,
           enrollments[0].id
         ]
       );
 
     } else {
-      // Generate a new enrollment ID when creating
-      // a new enrollment during a student update.
+      // No enrollment exists for this academic year.
+      // Generate a new ID and create a new enrollment.
+      //
+      // Existing enrollments for other academic years
+      // are preserved.
 
       const enrollmentId =
         await generateEnrollmentId(connection);
