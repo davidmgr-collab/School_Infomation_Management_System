@@ -216,9 +216,6 @@ const generateAdmissionNumber = async (connection) => {
 // ==========================================
 
 const generateStudentId = async (connection) => {
-  // Ensure the student sequence exists.
-  // If it already exists, preserve its current value.
-
   await connection.execute(
     `INSERT INTO sims_id_sequences (
       sequence_name,
@@ -227,8 +224,6 @@ const generateStudentId = async (connection) => {
     ON DUPLICATE KEY UPDATE
       sequence_name = 'students'`
   );
-
-  // Lock the sequence row inside the transaction.
 
   const [sequenceRows] = await connection.execute(
     `SELECT last_id
@@ -243,20 +238,13 @@ const generateStudentId = async (connection) => {
     );
   }
 
-  // Check the highest existing student ID.
-
   const [maxRows] = await connection.execute(
     `SELECT COALESCE(MAX(id), 0) AS highest_id
      FROM students`
   );
 
-  const currentSequence = Number(
-    sequenceRows[0].last_id || 0
-  );
-
-  const highestStudentId = Number(
-    maxRows[0].highest_id || 0
-  );
+  const currentSequence = Number(sequenceRows[0].last_id || 0);
+  const highestStudentId = Number(maxRows[0].highest_id || 0);
 
   if (
     !Number.isSafeInteger(currentSequence) ||
@@ -265,16 +253,12 @@ const generateStudentId = async (connection) => {
     throw new Error('Invalid student ID sequence value.');
   }
 
-  // Always generate an ID greater than both values.
-
   const studentId =
     Math.max(currentSequence, highestStudentId) + 1;
 
   if (!Number.isSafeInteger(studentId) || studentId > 2147483647) {
     throw new Error('The student ID limit has been reached.');
   }
-
-  // Save the new sequence value.
 
   await connection.execute(
     `UPDATE sims_id_sequences
@@ -284,6 +268,89 @@ const generateStudentId = async (connection) => {
   );
 
   return studentId;
+};
+
+// ==========================================
+// HELPER: GENERATE ENROLLMENT ID
+// TiDB-compatible sequence generation
+// ==========================================
+
+const generateEnrollmentId = async (connection) => {
+  const sequenceName = 'student_enrollments';
+
+  // Create the enrollment sequence if it does not exist.
+  // Existing sequence values are preserved.
+
+  await connection.execute(
+    `INSERT INTO sims_id_sequences (
+      sequence_name,
+      last_id
+    ) VALUES (?, 0)
+    ON DUPLICATE KEY UPDATE
+      sequence_name = VALUES(sequence_name)`,
+    [sequenceName]
+  );
+
+  // Lock the sequence row inside the transaction.
+
+  const [sequenceRows] = await connection.execute(
+    `SELECT last_id
+     FROM sims_id_sequences
+     WHERE sequence_name = ?
+     FOR UPDATE`,
+    [sequenceName]
+  );
+
+  if (!sequenceRows.length) {
+    throw new Error(
+      'Could not initialize or retrieve the enrollment ID sequence.'
+    );
+  }
+
+  // Check the highest existing enrollment ID.
+
+  const [maxRows] = await connection.execute(
+    `SELECT COALESCE(MAX(id), 0) AS highest_id
+     FROM student_enrollments`
+  );
+
+  const currentSequence = Number(
+    sequenceRows[0].last_id || 0
+  );
+
+  const highestEnrollmentId = Number(
+    maxRows[0].highest_id || 0
+  );
+
+  if (
+    !Number.isSafeInteger(currentSequence) ||
+    !Number.isSafeInteger(highestEnrollmentId)
+  ) {
+    throw new Error('Invalid enrollment ID sequence value.');
+  }
+
+  // Generate an ID greater than both values.
+
+  const enrollmentId =
+    Math.max(currentSequence, highestEnrollmentId) + 1;
+
+  if (
+    !Number.isSafeInteger(enrollmentId) ||
+    enrollmentId > 2147483647
+  ) {
+    throw new Error('The enrollment ID limit has been reached.');
+  }
+
+  // Save the new enrollment sequence value.
+
+  await connection.execute(
+    `UPDATE sims_id_sequences
+     SET last_id = ?
+     WHERE sequence_name = ?`,
+    [enrollmentId, sequenceName]
+  );
+
+  return enrollmentId;
 };
 
 // ==========================================
@@ -461,6 +528,11 @@ exports.create = async (req, res, next) => {
 
     admissionLockAcquired = true;
 
+    // Generate a safe enrollment ID.
+
+    const enrollmentId =
+      await generateEnrollmentId(connection);
+
     // Insert student with explicit ID.
     // students.id is NOT AUTO_INCREMENT in TiDB.
 
@@ -509,17 +581,20 @@ exports.create = async (req, res, next) => {
       ]
     );
 
-    // Insert student enrollment.
+    // Insert enrollment with explicit ID.
+    // student_enrollments.id is NOT AUTO_INCREMENT.
 
     await connection.execute(
       `INSERT INTO student_enrollments (
+        id,
         student_id,
         academic_year_id,
         combination_id,
         enrollment_date,
         status
-      ) VALUES (?, ?, ?, CURDATE(), 'active')`,
+      ) VALUES (?, ?, ?, ?, CURDATE(), 'active')`,
       [
+        enrollmentId,
         studentId,
         data.academic_year_id,
         data.combination_id
@@ -532,6 +607,7 @@ exports.create = async (req, res, next) => {
     return res.status(201).json({
       message: 'Student created successfully.',
       student_id: studentId,
+      enrollment_id: enrollmentId,
       admission_number
     });
 
@@ -694,15 +770,23 @@ exports.update = async (req, res, next) => {
       );
 
     } else {
+      // Generate a new enrollment ID when creating
+      // a new enrollment during a student update.
+
+      const enrollmentId =
+        await generateEnrollmentId(connection);
+
       await connection.execute(
         `INSERT INTO student_enrollments (
+          id,
           student_id,
           academic_year_id,
           combination_id,
           enrollment_date,
           status
-        ) VALUES (?, ?, ?, CURDATE(), 'active')`,
+        ) VALUES (?, ?, ?, ?, CURDATE(), 'active')`,
         [
+          enrollmentId,
           studentId,
           data.academic_year_id,
           data.combination_id
