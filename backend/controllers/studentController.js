@@ -211,6 +211,82 @@ const generateAdmissionNumber = async (connection) => {
 };
 
 // ==========================================
+// HELPER: GENERATE STUDENT ID
+// TiDB-compatible sequence generation
+// ==========================================
+
+const generateStudentId = async (connection) => {
+  // Ensure the student sequence exists.
+  // If it already exists, preserve its current value.
+
+  await connection.execute(
+    `INSERT INTO sims_id_sequences (
+      sequence_name,
+      last_id
+    ) VALUES ('students', 0)
+    ON DUPLICATE KEY UPDATE
+      sequence_name = 'students'`
+  );
+
+  // Lock the sequence row inside the transaction.
+
+  const [sequenceRows] = await connection.execute(
+    `SELECT last_id
+     FROM sims_id_sequences
+     WHERE sequence_name = 'students'
+     FOR UPDATE`
+  );
+
+  if (!sequenceRows.length) {
+    throw new Error(
+      'Could not initialize or retrieve the student ID sequence.'
+    );
+  }
+
+  // Check the highest existing student ID.
+
+  const [maxRows] = await connection.execute(
+    `SELECT COALESCE(MAX(id), 0) AS highest_id
+     FROM students`
+  );
+
+  const currentSequence = Number(
+    sequenceRows[0].last_id || 0
+  );
+
+  const highestStudentId = Number(
+    maxRows[0].highest_id || 0
+  );
+
+  if (
+    !Number.isSafeInteger(currentSequence) ||
+    !Number.isSafeInteger(highestStudentId)
+  ) {
+    throw new Error('Invalid student ID sequence value.');
+  }
+
+  // Always generate an ID greater than both values.
+
+  const studentId =
+    Math.max(currentSequence, highestStudentId) + 1;
+
+  if (!Number.isSafeInteger(studentId) || studentId > 2147483647) {
+    throw new Error('The student ID limit has been reached.');
+  }
+
+  // Save the new sequence value.
+
+  await connection.execute(
+    `UPDATE sims_id_sequences
+     SET last_id = ?
+     WHERE sequence_name = 'students'`,
+    [studentId]
+  );
+
+  return studentId;
+};
+
+// ==========================================
 // HELPER: CHECK ACADEMIC ENROLLMENT
 // ==========================================
 
@@ -366,44 +442,17 @@ exports.create = async (req, res, next) => {
     await connection.beginTransaction();
     transactionStarted = true;
 
+    // Validate academic year and combination.
+
     await validateEnrollment(
       connection,
       data.academic_year_id,
       data.combination_id
     );
 
-    // Generate student ID using the TiDB sequence.
+    // Generate a safe student ID.
 
-    const [sequenceRows] = await connection.execute(
-      `SELECT last_id
-       FROM sims_id_sequences
-       WHERE sequence_name = 'students'
-       FOR UPDATE`
-    );
-
-    if (!sequenceRows.length) {
-      throw new Error(
-        'Student ID sequence is missing. Initialize the students sequence first.'
-      );
-    }
-
-    const [maxRows] = await connection.execute(
-      `SELECT COALESCE(MAX(id), 0) AS highest_id
-       FROM students`
-    );
-
-    const studentId =
-      Math.max(
-        Number(sequenceRows[0].last_id || 0),
-        Number(maxRows[0].highest_id || 0)
-      ) + 1;
-
-    await connection.execute(
-      `UPDATE sims_id_sequences
-       SET last_id = ?
-       WHERE sequence_name = 'students'`,
-      [studentId]
-    );
+    const studentId = await generateStudentId(connection);
 
     // Generate admission number.
 
@@ -412,7 +461,8 @@ exports.create = async (req, res, next) => {
 
     admissionLockAcquired = true;
 
-    // Insert student.
+    // Insert student with explicit ID.
+    // students.id is NOT AUTO_INCREMENT in TiDB.
 
     await connection.execute(
       `INSERT INTO students (
@@ -459,7 +509,7 @@ exports.create = async (req, res, next) => {
       ]
     );
 
-    // Insert enrollment.
+    // Insert student enrollment.
 
     await connection.execute(
       `INSERT INTO student_enrollments (
@@ -487,7 +537,11 @@ exports.create = async (req, res, next) => {
 
   } catch (error) {
     if (connection && transactionStarted) {
-      await connection.rollback();
+      try {
+        await connection.rollback();
+      } catch (rollbackError) {
+        console.error('Student creation rollback error:', rollbackError);
+      }
     }
 
     if (error.code === 'ER_DUP_ENTRY') {
@@ -496,7 +550,7 @@ exports.create = async (req, res, next) => {
       });
     }
 
-    next(error);
+    return next(error);
 
   } finally {
     if (connection) {
@@ -667,10 +721,14 @@ exports.update = async (req, res, next) => {
 
   } catch (error) {
     if (connection && transactionStarted) {
-      await connection.rollback();
+      try {
+        await connection.rollback();
+      } catch (rollbackError) {
+        console.error('Student update rollback error:', rollbackError);
+      }
     }
 
-    next(error);
+    return next(error);
 
   } finally {
     if (connection) {
@@ -746,10 +804,14 @@ exports.remove = async (req, res, next) => {
 
   } catch (error) {
     if (connection && transactionStarted) {
-      await connection.rollback();
+      try {
+        await connection.rollback();
+      } catch (rollbackError) {
+        console.error('Student removal rollback error:', rollbackError);
+      }
     }
 
-    next(error);
+    return next(error);
 
   } finally {
     if (connection) {
