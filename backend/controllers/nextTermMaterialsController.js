@@ -14,16 +14,19 @@ const {
 exports.publicDocument = async (req, res) => {
   try {
     const [rows] = await db.query(
-      `SELECT original_name, stored_name, file_size, uploaded_at
+      `SELECT
+        original_name,
+        file_size,
+        uploaded_at
        FROM next_term_materials
        WHERE id = 1
        LIMIT 1`
     );
 
-    if (!rows.length || !rows[0].stored_name) {
+    if (!rows.length) {
       return res.json({
         available: false,
-        message: 'No next-term materials document is available yet.'
+        document: null
       });
     }
 
@@ -37,16 +40,16 @@ exports.publicDocument = async (req, res) => {
       }
     });
   } catch (error) {
-    console.error('Public materials document error:', error);
+    console.error('Public document error:', error);
 
     return res.status(500).json({
-      message: 'Unable to retrieve the materials document.'
+      message: 'Unable to load the materials document.'
     });
   }
 };
 
 // ==========================================
-// PUBLIC DOCUMENT DOWNLOAD
+// DOWNLOAD DOCUMENT
 // ==========================================
 
 exports.downloadDocument = async (req, res) => {
@@ -58,27 +61,31 @@ exports.downloadDocument = async (req, res) => {
        LIMIT 1`
     );
 
-    if (!rows.length || !rows[0].stored_name) {
+    if (!rows.length) {
       return res.status(404).json({
-        message: 'No materials document is available.'
+        message: 'No materials document is currently available.'
       });
     }
 
-    const filename = path.basename(rows[0].stored_name);
-    const filePath = path.join(uploadDirectory, filename);
+    const storedName = path.basename(rows[0].stored_name);
+
+    const filePath = path.join(
+      uploadDirectory,
+      storedName
+    );
 
     if (!fs.existsSync(filePath)) {
       return res.status(404).json({
-        message: 'The materials document could not be found.'
+        message: 'The materials document could not be found on the server.'
       });
     }
 
     return res.download(
       filePath,
-      rows[0].original_name || 'next-term-materials.pdf'
+      rows[0].original_name
     );
   } catch (error) {
-    console.error('Materials download error:', error);
+    console.error('Download document error:', error);
 
     return res.status(500).json({
       message: 'Unable to download the materials document.'
@@ -87,36 +94,29 @@ exports.downloadDocument = async (req, res) => {
 };
 
 // ==========================================
-// ADMIN / SECRETARY UPLOAD OR REPLACE
+// UPLOAD OR REPLACE DOCUMENT
 // ==========================================
 
 exports.uploadDocument = async (req, res) => {
-  if (!req.file) {
-    return res.status(400).json({
-      message: 'Please select a PDF document.'
-    });
-  }
-
-  const newFilePath = req.file.path;
+  let newFilePath = null;
 
   try {
-    // Verify the actual PDF file signature.
-    const fileHandle = await fs.promises.open(newFilePath, 'r');
-    let signature;
-
-    try {
-      const header = Buffer.alloc(5);
-      await fileHandle.read(header, 0, 5, 0);
-      signature = header.toString();
-    } finally {
-      await fileHandle.close();
+    if (!req.file) {
+      return res.status(400).json({
+        message: 'Please select a PDF document.'
+      });
     }
 
-    if (signature !== '%PDF-') {
-      await fs.promises.unlink(newFilePath).catch(() => {});
+    newFilePath = req.file.path;
 
+    // Verify PDF file signature.
+    const fileBuffer = fs.readFileSync(newFilePath);
+    const signature = fileBuffer.subarray(0, 5).toString();
+
+    if (signature !== '%PDF-') {
+      fs.unlinkSync(newFilePath);
       return res.status(400).json({
-        message: 'The uploaded file is not a valid PDF document.'
+        message: 'The selected file is not a valid PDF.'
       });
     }
 
@@ -127,51 +127,110 @@ exports.uploadDocument = async (req, res) => {
        LIMIT 1`
     );
 
-    const oldFilename = existingRows[0]?.stored_name;
+    const oldStoredName = existingRows.length
+      ? existingRows[0].stored_name
+      : null;
 
     await db.query(
       `INSERT INTO next_term_materials
-        (id, original_name, stored_name, mime_type, file_size, uploaded_by)
-       VALUES (1, ?, ?, 'application/pdf', ?, ?)
+        (id, original_name, stored_name, file_size, uploaded_at)
+       VALUES (1, ?, ?, ?, NOW())
        ON DUPLICATE KEY UPDATE
-         original_name = VALUES(original_name),
-         stored_name = VALUES(stored_name),
-         mime_type = VALUES(mime_type),
-         file_size = VALUES(file_size),
-         uploaded_by = VALUES(uploaded_by),
-         uploaded_at = CURRENT_TIMESTAMP`,
+        original_name = VALUES(original_name),
+        stored_name = VALUES(stored_name),
+        file_size = VALUES(file_size),
+        uploaded_at = NOW()`,
       [
-        path.basename(req.file.originalname),
+        req.file.originalname,
         req.file.filename,
-        req.file.size,
-        req.user?.id || null
+        req.file.size
       ]
     );
 
-    // Delete the previous document after saving the new one.
-    if (oldFilename && oldFilename !== req.file.filename) {
-      const oldPath = path.join(
+    // Remove the previous physical document after successful DB update.
+    if (oldStoredName && oldStoredName !== req.file.filename) {
+      const oldFilePath = path.join(
         uploadDirectory,
-        path.basename(oldFilename)
+        path.basename(oldStoredName)
       );
 
-      await fs.promises.unlink(oldPath).catch(() => {});
+      if (fs.existsSync(oldFilePath)) {
+        fs.unlinkSync(oldFilePath);
+      }
     }
 
-    return res.json({
-      message: 'Next-Term Materials Collection document uploaded successfully.',
+    return res.status(200).json({
+      message: 'Materials document uploaded successfully.',
       document: {
-        original_name: path.basename(req.file.originalname),
+        original_name: req.file.originalname,
         file_size: req.file.size
       }
     });
   } catch (error) {
-    console.error('Materials upload error:', error);
+    console.error('Upload document error:', error);
 
-    await fs.promises.unlink(newFilePath).catch(() => {});
+    // Clean up the newly uploaded file if saving failed.
+    if (newFilePath && fs.existsSync(newFilePath)) {
+      try {
+        fs.unlinkSync(newFilePath);
+      } catch (cleanupError) {
+        console.error('Upload cleanup error:', cleanupError);
+      }
+    }
 
     return res.status(500).json({
       message: 'Unable to upload the materials document.'
+    });
+  }
+};
+
+// ==========================================
+// REMOVE DOCUMENT
+// ==========================================
+
+exports.removeDocument = async (req, res) => {
+  try {
+    const [rows] = await db.query(
+      `SELECT stored_name
+       FROM next_term_materials
+       WHERE id = 1
+       LIMIT 1`
+    );
+
+    if (!rows.length) {
+      return res.status(404).json({
+        message: 'There is no materials document to remove.'
+      });
+    }
+
+    const storedName = rows[0].stored_name;
+
+    // Remove the database record.
+    await db.query(
+      `DELETE FROM next_term_materials
+       WHERE id = 1`
+    );
+
+    // Remove the physical file if it still exists.
+    if (storedName) {
+      const filePath = path.join(
+        uploadDirectory,
+        path.basename(storedName)
+      );
+
+      if (fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+      }
+    }
+
+    return res.status(200).json({
+      message: 'Materials document removed successfully.'
+    });
+  } catch (error) {
+    console.error('Remove document error:', error);
+
+    return res.status(500).json({
+      message: 'Unable to remove the materials document.'
     });
   }
 };

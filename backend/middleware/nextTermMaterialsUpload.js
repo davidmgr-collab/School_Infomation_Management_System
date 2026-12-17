@@ -11,6 +11,7 @@ const uploadDirectory = path.join(
   'next-term-materials'
 );
 
+// Create upload directory if it does not exist.
 fs.mkdirSync(uploadDirectory, { recursive: true });
 
 const storage = multer.diskStorage({
@@ -19,10 +20,7 @@ const storage = multer.diskStorage({
   },
 
   filename: (req, file, callback) => {
-    callback(
-      null,
-      `${crypto.randomUUID()}.pdf`
-    );
+    callback(null, `${crypto.randomUUID()}.pdf`);
   }
 });
 

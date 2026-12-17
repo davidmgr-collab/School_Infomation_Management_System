@@ -1,12 +1,14 @@
 
 import { useEffect, useState } from 'react';
+
 import {
   FileText,
   Upload,
   Download,
   RefreshCw,
   CheckCircle2,
-  AlertCircle
+  AlertCircle,
+  Trash2
 } from 'lucide-react';
 
 import api, { getResponseData } from '../services/api';
@@ -14,16 +16,24 @@ import api, { getResponseData } from '../services/api';
 export default function NextTermMaterials() {
   const [document, setDocument] = useState(null);
   const [selectedFile, setSelectedFile] = useState(null);
+
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [removing, setRemoving] = useState(false);
+
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
-  const loadDocument = async () => {
-    setLoading(true);
-    setError('');
+  // ==========================================
+  // LOAD DOCUMENT
+  // ==========================================
 
+  const loadDocument = async () => {
     try {
+      setLoading(true);
+      setError('');
+
       const response = await api.get(
         '/public/next-term-materials'
       );
@@ -31,12 +41,14 @@ export default function NextTermMaterials() {
       const data = getResponseData(response);
 
       setDocument(
-        data.available ? data.document : null
+        data?.available ? data.document : null
       );
     } catch (err) {
+      console.error('Load document error:', err);
+
       setError(
         err.response?.data?.message ||
-          'Unable to load the current document.'
+        'Unable to load the materials document.'
       );
     } finally {
       setLoading(false);
@@ -47,11 +59,12 @@ export default function NextTermMaterials() {
     loadDocument();
   }, []);
 
+  // ==========================================
+  // UPLOAD OR REPLACE DOCUMENT
+  // ==========================================
+
   const handleUpload = async (event) => {
     event.preventDefault();
-
-    setError('');
-    setSuccess('');
 
     if (!selectedFile) {
       setError('Please select a PDF document.');
@@ -59,7 +72,7 @@ export default function NextTermMaterials() {
     }
 
     if (
-      selectedFile.type !== 'application/pdf' ||
+      selectedFile.type !== 'application/pdf' &&
       !selectedFile.name.toLowerCase().endsWith('.pdf')
     ) {
       setError('Only PDF documents are allowed.');
@@ -67,16 +80,19 @@ export default function NextTermMaterials() {
     }
 
     if (selectedFile.size > 10 * 1024 * 1024) {
-      setError('The PDF must not exceed 10 MB.');
+      setError('The PDF document must not exceed 10 MB.');
       return;
     }
 
-    const formData = new FormData();
-    formData.append('document', selectedFile);
-
-    setUploading(true);
-
     try {
+      setUploading(true);
+      setError('');
+      setSuccess('');
+
+      const formData = new FormData();
+
+      formData.append('document', selectedFile);
+
       const response = await api.post(
         '/next-term-materials/upload',
         formData,
@@ -87,195 +103,365 @@ export default function NextTermMaterials() {
         }
       );
 
+      const data = getResponseData(response);
+
       setSuccess(
-        getResponseData(response)?.message ||
-          'Document uploaded successfully.'
+        data?.message ||
+        'Materials document uploaded successfully.'
       );
 
       setSelectedFile(null);
 
-      event.target.reset();
+      const fileInput = document.getElementById(
+        'materials-document'
+      );
+
+      if (fileInput) {
+        fileInput.value = '';
+      }
 
       await loadDocument();
     } catch (err) {
+      console.error('Upload document error:', err);
+
       setError(
         err.response?.data?.message ||
-          'Document upload failed.'
+        'Unable to upload the materials document.'
       );
     } finally {
       setUploading(false);
     }
   };
 
-  const downloadDocument = async () => {
-    setError('');
+  // ==========================================
+  // DOWNLOAD DOCUMENT
+  // ==========================================
 
+  const downloadDocument = async () => {
     try {
+      setDownloading(true);
+      setError('');
+      setSuccess('');
+
       const response = await api.get(
         '/public/next-term-materials/download',
-        { responseType: 'blob' }
+        {
+          responseType: 'blob'
+        }
       );
 
-      const blobUrl = URL.createObjectURL(response.data);
+      const blob = new Blob(
+        [response.data],
+        { type: 'application/pdf' }
+      );
+
+      const fileUrl = window.URL.createObjectURL(blob);
+
       const link = document.createElement('a');
 
-      link.href = blobUrl;
-      link.download = document?.original_name || 'next-term-materials.pdf';
+      link.href = fileUrl;
+      link.download =
+        document?.original_name || 'next-term-materials.pdf';
 
       document.body.appendChild(link);
       link.click();
       link.remove();
 
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+      window.URL.revokeObjectURL(fileUrl);
+
+      setSuccess('Document downloaded successfully.');
     } catch (err) {
-      setError('Unable to download the current document.');
+      console.error('Download document error:', err);
+
+      let message = 'Unable to download the materials document.';
+
+      if (err.response?.data instanceof Blob) {
+        try {
+          const responseText = await err.response.data.text();
+          const responseData = JSON.parse(responseText);
+
+          message = responseData.message || message;
+        } catch {
+          // Keep the default error message.
+        }
+      } else {
+        message =
+          err.response?.data?.message || message;
+      }
+
+      setError(message);
+    } finally {
+      setDownloading(false);
     }
   };
 
+  // ==========================================
+  // REMOVE DOCUMENT
+  // ==========================================
+
+  const removeDocument = async () => {
+    const confirmed = window.confirm(
+      'Are you sure you want to remove the current materials document? This will delete its database record and the PDF file if it exists.'
+    );
+
+    if (!confirmed) return;
+
+    try {
+      setRemoving(true);
+      setError('');
+      setSuccess('');
+
+      const response = await api.delete(
+        '/next-term-materials'
+      );
+
+      const data = getResponseData(response);
+
+      setDocument(null);
+      setSelectedFile(null);
+
+      const fileInput = document.getElementById(
+        'materials-document'
+      );
+
+      if (fileInput) {
+        fileInput.value = '';
+      }
+
+      setSuccess(
+        data?.message ||
+        'Materials document removed successfully.'
+      );
+    } catch (err) {
+      console.error('Remove document error:', err);
+
+      setError(
+        err.response?.data?.message ||
+        'Unable to remove the materials document.'
+      );
+    } finally {
+      setRemoving(false);
+    }
+  };
+
+  // ==========================================
+  // PAGE UI
+  // ==========================================
+
   return (
-    <div className="mx-auto max-w-4xl animate-fade-in space-y-6">
-      <div className="rounded-2xl bg-gradient-to-r from-[#142B59] to-blue-600 p-7 text-white shadow-lg">
-        <div className="flex items-center gap-3">
-          <FileText size={34} />
+    <div className="min-h-screen bg-[#eff4f9] p-4 md:p-8">
+      <div className="mx-auto max-w-5xl space-y-6">
 
-          <div>
-            <h1 className="text-2xl font-extrabold">
-              Next-Term Materials Collection
-            </h1>
+        {/* PAGE HEADER */}
+        <div>
+          <h1 className="text-2xl font-bold text-[#173b70] md:text-3xl">
+            Next Term Materials
+          </h1>
 
-            <p className="mt-1 text-sm text-blue-100">
-              Upload or replace the materials collection document for parents and students.
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {error && (
-        <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
-          <AlertCircle size={19} />
-          {error}
-        </div>
-      )}
-
-      {success && (
-        <div className="flex items-center gap-2 rounded-xl border border-green-200 bg-green-50 p-4 text-sm text-green-700">
-          <CheckCircle2 size={19} />
-          {success}
-        </div>
-      )}
-
-      <section className="rounded-2xl border border-blue-100 bg-white p-6 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-extrabold text-[#173b70]">
-              Current Document
-            </h2>
-
-            <p className="mt-1 text-sm text-slate-500">
-              This is the document currently available on Public Home.
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={loadDocument}
-            disabled={loading}
-            className="flex items-center gap-2 rounded-xl border border-blue-200 px-4 py-2 text-sm font-bold text-[#173b70] hover:bg-blue-50 disabled:opacity-50"
-          >
-            <RefreshCw size={16} />
-            Refresh
-          </button>
-        </div>
-
-        {loading ? (
-          <p className="mt-6 text-sm text-slate-500">
-            Loading document...
+          <p className="mt-2 text-sm text-slate-600">
+            Manage the PDF document containing materials
+            for the next academic term.
           </p>
-        ) : document ? (
-          <div className="mt-5 flex flex-wrap items-center justify-between gap-4 rounded-xl bg-blue-50 p-4">
-            <div className="flex items-center gap-3">
-              <FileText className="text-red-600" size={32} />
+        </div>
 
-              <div>
-                <p className="font-bold text-[#173b70]">
-                  {document.original_name}
-                </p>
+        {/* ALERT MESSAGES */}
+        {error && (
+          <div className="flex items-start gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-red-700">
+            <AlertCircle size={20} className="mt-0.5 shrink-0" />
 
-                <p className="text-xs text-slate-500">
-                  {(document.file_size / 1024 / 1024).toFixed(2)} MB
-                </p>
-              </div>
+            <p className="text-sm">{error}</p>
+          </div>
+        )}
+
+        {success && (
+          <div className="flex items-start gap-3 rounded-xl border border-green-200 bg-green-50 p-4 text-green-700">
+            <CheckCircle2 size={20} className="mt-0.5 shrink-0" />
+
+            <p className="text-sm">{success}</p>
+          </div>
+        )}
+
+        {/* CURRENT DOCUMENT */}
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm md:p-7">
+
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-[#173b70]">
+                Current Document
+              </h2>
+
+              <p className="mt-1 text-sm text-slate-500">
+                View, download, or remove the currently uploaded PDF.
+              </p>
             </div>
 
             <button
               type="button"
-              onClick={downloadDocument}
-              className="flex items-center gap-2 rounded-xl bg-[#173b70] px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-800"
+              onClick={loadDocument}
+              disabled={loading}
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <Download size={17} />
-              Download
+              <RefreshCw
+                size={16}
+                className={loading ? 'animate-spin' : ''}
+              />
+
+              Refresh
             </button>
           </div>
-        ) : (
-          <div className="mt-5 rounded-xl border border-dashed border-blue-200 p-8 text-center">
-            <FileText className="mx-auto text-slate-300" size={40} />
 
-            <p className="mt-3 font-bold text-slate-700">
-              No document uploaded yet
-            </p>
+          {loading ? (
+            <div className="flex items-center justify-center gap-3 py-12 text-slate-500">
+              <RefreshCw size={20} className="animate-spin" />
+
+              <span className="text-sm">
+                Loading document...
+              </span>
+            </div>
+          ) : document ? (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 md:p-5">
+
+              <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+
+                <div className="flex min-w-0 items-center gap-3">
+                  <div className="rounded-xl bg-blue-100 p-3 text-[#173b70]">
+                    <FileText size={27} />
+                  </div>
+
+                  <div className="min-w-0">
+                    <p className="break-all font-semibold text-slate-800">
+                      {document.original_name}
+                    </p>
+
+                    <p className="mt-1 text-xs text-slate-500">
+                      {document.file_size
+                        ? `${(document.file_size / 1024).toFixed(1)} KB`
+                        : 'PDF document'}
+                    </p>
+
+                    {document.uploaded_at && (
+                      <p className="mt-1 text-xs text-slate-500">
+                        Uploaded:{' '}
+                        {new Date(
+                          document.uploaded_at
+                        ).toLocaleString()}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+
+                  <button
+                    type="button"
+                    onClick={downloadDocument}
+                    disabled={downloading || removing}
+                    className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#173b70] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <Download size={16} />
+
+                    {downloading ? 'Downloading...' : 'Download'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={removeDocument}
+                    disabled={removing || downloading}
+                    className="inline-flex items-center justify-center gap-2 rounded-lg bg-red-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <Trash2 size={16} />
+
+                    {removing ? 'Removing...' : 'Remove Document'}
+                  </button>
+
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-12 text-center">
+              <FileText
+                size={38}
+                className="mx-auto mb-3 text-slate-400"
+              />
+
+              <p className="font-semibold text-slate-700">
+                No document available
+              </p>
+
+              <p className="mt-1 text-sm text-slate-500">
+                Upload a PDF document using the section below.
+              </p>
+            </div>
+          )}
+        </div>
+
+        {/* UPLOAD OR REPLACE DOCUMENT */}
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm md:p-7">
+
+          <div className="mb-5">
+            <h2 className="text-lg font-bold text-[#173b70]">
+              {document ? 'Replace Document' : 'Upload Document'}
+            </h2>
 
             <p className="mt-1 text-sm text-slate-500">
-              Upload the first Next-Term Materials Collection PDF below.
+              Select a PDF document. Maximum file size is 10 MB.
             </p>
           </div>
-        )}
-      </section>
 
-      <section className="rounded-2xl border border-blue-100 bg-white p-6 shadow-sm">
-        <h2 className="text-lg font-extrabold text-[#173b70]">
-          Upload or Replace Document
-        </h2>
+          <form onSubmit={handleUpload} className="space-y-5">
 
-        <p className="mt-1 text-sm text-slate-500">
-          Select a PDF file. The new document will replace the current one.
-        </p>
+            <div>
+              <label
+                htmlFor="materials-document"
+                className="mb-2 block text-sm font-semibold text-slate-700"
+              >
+                Select PDF Document
+              </label>
 
-        <form onSubmit={handleUpload} className="mt-6 space-y-5">
-          <label className="block">
-            <span className="mb-2 block text-sm font-bold text-slate-700">
-              Select PDF document
-            </span>
+              <input
+                id="materials-document"
+                type="file"
+                accept=".pdf,application/pdf"
+                onChange={(event) => {
+                  setSelectedFile(
+                    event.target.files?.[0] || null
+                  );
 
-            <input
-              type="file"
-              accept=".pdf,application/pdf"
-              onChange={(event) =>
-                setSelectedFile(event.target.files?.[0] || null)
-              }
-              className="block w-full rounded-xl border border-blue-100 p-3 text-sm file:mr-4 file:rounded-lg file:border-0 file:bg-blue-50 file:px-4 file:py-2 file:font-bold file:text-[#173b70]"
-            />
-          </label>
+                  setError('');
+                  setSuccess('');
+                }}
+                className="block w-full rounded-lg border border-slate-300 bg-white p-3 text-sm text-slate-700 file:mr-4 file:rounded-lg file:border-0 file:bg-blue-50 file:px-4 file:py-2 file:font-semibold file:text-[#173b70] hover:file:bg-blue-100"
+              />
+            </div>
 
-          {selectedFile && (
-            <p className="text-sm text-slate-600">
-              Selected: <strong>{selectedFile.name}</strong>
-            </p>
-          )}
+            {selectedFile && (
+              <div className="flex items-center gap-2 rounded-lg bg-blue-50 p-3 text-sm text-[#173b70]">
+                <FileText size={18} />
 
-          <p className="text-xs text-slate-400">
-            PDF only. Maximum file size: 10 MB.
-          </p>
+                <span className="break-all">
+                  {selectedFile.name}
+                </span>
+              </div>
+            )}
 
-          <button
-            type="submit"
-            disabled={uploading || !selectedFile}
-            className="flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#173b70] to-blue-600 px-6 py-3 text-sm font-bold text-white shadow-md transition hover:shadow-lg disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <Upload size={18} />
-            {uploading ? 'Uploading...' : 'Upload Document'}
-          </button>
-        </form>
-      </section>
+            <button
+              type="submit"
+              disabled={!selectedFile || uploading}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#f28c28] px-5 py-3 font-semibold text-white transition hover:bg-orange-600 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+            >
+              <Upload size={18} />
+
+              {uploading
+                ? 'Uploading...'
+                : document
+                  ? 'Replace Document'
+                  : 'Upload Document'}
+            </button>
+
+          </form>
+        </div>
+
+      </div>
     </div>
   );
 }
