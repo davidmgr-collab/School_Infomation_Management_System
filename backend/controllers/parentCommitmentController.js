@@ -121,6 +121,7 @@ exports.listCommitments = async (req, res) => {
       ? `WHERE ${conditions.join(' AND ')}`
       : '';
 
+    // Correlated subqueries avoid ONLY_FULL_GROUP_BY errors in TiDB.
     const [commitments] = await db.query(
       `SELECT
           pc.id AS commitment_id,
@@ -141,18 +142,38 @@ exports.listCommitments = async (req, res) => {
           ay.year_name,
           t.term_name,
 
-          COUNT(DISTINCT aps.id) AS student_count,
+          (
+            SELECT COUNT(*)
+            FROM parent_payment_agreement_students aps
+            WHERE aps.agreement_id = a.id
+          ) AS student_count,
 
-          GROUP_CONCAT(
-            DISTINCT CONCAT(s.first_name, ' ', s.last_name)
-            ORDER BY s.first_name, s.last_name
-            SEPARATOR ', '
+          (
+            SELECT GROUP_CONCAT(
+              DISTINCT CONCAT(s.first_name, ' ', s.last_name)
+              ORDER BY s.first_name, s.last_name
+              SEPARATOR ', '
+            )
+            FROM parent_payment_agreement_students aps
+            INNER JOIN student_enrollments e
+              ON e.id = aps.enrollment_id
+            INNER JOIN students s
+              ON s.id = e.student_id
+            WHERE aps.agreement_id = a.id
           ) AS student_names,
 
-          GROUP_CONCAT(
-            DISTINCT s.admission_number
-            ORDER BY s.admission_number
-            SEPARATOR ', '
+          (
+            SELECT GROUP_CONCAT(
+              DISTINCT s.admission_number
+              ORDER BY s.admission_number
+              SEPARATOR ', '
+            )
+            FROM parent_payment_agreement_students aps
+            INNER JOIN student_enrollments e
+              ON e.id = aps.enrollment_id
+            INNER JOIN students s
+              ON s.id = e.student_id
+            WHERE aps.agreement_id = a.id
           ) AS admission_numbers
 
        FROM parent_payment_commitments pc
@@ -166,18 +187,7 @@ exports.listCommitments = async (req, res) => {
        LEFT JOIN terms t
          ON t.id = a.term_id
 
-       LEFT JOIN parent_payment_agreement_students aps
-         ON aps.agreement_id = a.id
-
-       LEFT JOIN student_enrollments e
-         ON e.id = aps.enrollment_id
-
-       LEFT JOIN students s
-         ON s.id = e.student_id
-
        ${whereSQL}
-
-       GROUP BY pc.id
 
        ORDER BY
          a.promised_payment_date ASC,
