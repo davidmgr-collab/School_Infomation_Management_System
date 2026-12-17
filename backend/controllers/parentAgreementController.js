@@ -624,13 +624,101 @@ exports.submitAgreement = async (req, res) => {
       });
     }
 
-    // Save agreement.
+    // ------------------------------------------------
+    // GENERATE IDs THROUGH THE SEQUENCE TABLE
+    // ------------------------------------------------
+
+    // Lock and reserve the next agreement ID.
+    const [agreementSequences] = await connection.query(
+      `SELECT last_id
+       FROM sims_id_sequences
+       WHERE sequence_name = ?
+       FOR UPDATE`,
+      ['parent_payment_agreements']
+    );
+
+    if (!agreementSequences.length) {
+      throw new Error(
+        'Missing ID sequence: parent_payment_agreements. Initialize sims_id_sequences in the database.'
+      );
+    }
+
+    const previousAgreementId = Number(
+      agreementSequences[0].last_id
+    );
+
+    if (
+      !Number.isSafeInteger(previousAgreementId) ||
+      previousAgreementId < 0 ||
+      previousAgreementId >= 2147483647
+    ) {
+      throw new Error(
+        'Invalid or exhausted parent agreement ID sequence.'
+      );
+    }
+
+    const agreementId = previousAgreementId + 1;
+
+    await connection.query(
+      `UPDATE sims_id_sequences
+       SET last_id = ?
+       WHERE sequence_name = ?`,
+      [
+        agreementId,
+        'parent_payment_agreements'
+      ]
+    );
+
+    // Lock and reserve a consecutive block of link-table IDs.
+    const [studentSequences] = await connection.query(
+      `SELECT last_id
+       FROM sims_id_sequences
+       WHERE sequence_name = ?
+       FOR UPDATE`,
+      ['parent_payment_agreement_students']
+    );
+
+    if (!studentSequences.length) {
+      throw new Error(
+        'Missing ID sequence: parent_payment_agreement_students. Initialize sims_id_sequences in the database.'
+      );
+    }
+
+    const previousLinkId = Number(
+      studentSequences[0].last_id
+    );
+
+    const nextLinkId =
+      previousLinkId + uniqueEnrollmentIds.length;
+
+    if (
+      !Number.isSafeInteger(previousLinkId) ||
+      previousLinkId < 0 ||
+      nextLinkId > 2147483647
+    ) {
+      throw new Error(
+        'Invalid or exhausted agreement-student ID sequence.'
+      );
+    }
+
+    await connection.query(
+      `UPDATE sims_id_sequences
+       SET last_id = ?
+       WHERE sequence_name = ?`,
+      [
+        nextLinkId,
+        'parent_payment_agreement_students'
+      ]
+    );
+
+    // Save agreement using its explicitly generated ID.
     const letterPath = req.file
       ? req.file.path
       : null;
 
-    const [agreementResult] = await connection.query(
+    await connection.query(
       `INSERT INTO parent_payment_agreements (
+          id,
           academic_year_id,
           term_id,
           parent_phone,
@@ -639,8 +727,9 @@ exports.submitAgreement = async (req, res) => {
           letter_path,
           status
        )
-       VALUES (?, ?, ?, ?, ?, ?, 'pending')`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')`,
       [
+        agreementId,
         academicYearId,
         termId,
         parentPhone,
@@ -650,10 +739,10 @@ exports.submitAgreement = async (req, res) => {
       ]
     );
 
-    const agreementId = agreementResult.insertId;
-
+    // Save student links with explicitly generated IDs.
     const studentValues = uniqueEnrollmentIds.map(
-      enrollmentId => [
+      (enrollmentId, index) => [
+        previousLinkId + index + 1,
         agreementId,
         enrollmentId
       ]
@@ -661,6 +750,7 @@ exports.submitAgreement = async (req, res) => {
 
     await connection.query(
       `INSERT INTO parent_payment_agreement_students (
+          id,
           agreement_id,
           enrollment_id
        )
