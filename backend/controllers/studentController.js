@@ -1,4 +1,352 @@
 
+const db = require('../config/db');
+
+// ==========================================
+// CONFIGURATION
+// ==========================================
+
+const ADMISSION_LOCK_NAME = 'sims_student_admission_number';
+const ADMISSION_LOCK_TIMEOUT = 10;
+
+const VALID_GENDERS = ['Male', 'Female', 'Other'];
+
+const VALID_PRIMARY_CONTACTS = [
+  'father',
+  'mother',
+  'guardian'
+];
+
+const VALID_ENROLLMENT_STATUSES = [
+  'active',
+  'completed',
+  'transferred'
+];
+
+// ==========================================
+// HELPER: NORMALIZE DATE
+// ==========================================
+
+const normalizeDate = (value) => {
+  if (!value) return null;
+
+  const dateString = String(value).trim();
+
+  const match = dateString.match(/^(\d{4})-(\d{2})-(\d{2})/);
+
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+
+  const date = new Date(year, month - 1, day);
+
+  if (
+    date.getFullYear() !== year ||
+    date.getMonth() !== month - 1 ||
+    date.getDate() !== day
+  ) {
+    return null;
+  }
+
+  return `${match[1]}-${match[2]}-${match[3]}`;
+};
+
+// ==========================================
+// HELPER: VALIDATE STUDENT
+// ==========================================
+
+const validateStudent = (body) => {
+  const data = {
+    first_name: String(body.first_name || '').trim(),
+    last_name: String(body.last_name || '').trim(),
+    gender: String(body.gender || '').trim(),
+
+    date_of_birth: normalizeDate(body.date_of_birth),
+
+    phone: String(body.phone || '').trim() || null,
+
+    father_name: String(body.father_name || '').trim() || null,
+    father_phone: String(body.father_phone || '').trim() || null,
+
+    mother_name: String(body.mother_name || '').trim() || null,
+    mother_phone: String(body.mother_phone || '').trim() || null,
+
+    guardian_name: String(body.guardian_name || '').trim() || null,
+    guardian_phone: String(body.guardian_phone || '').trim() || null,
+
+    primary_whatsapp_contact: String(
+      body.primary_whatsapp_contact || 'guardian'
+    ).trim().toLowerCase(),
+
+    province: String(body.province || '').trim(),
+    district: String(body.district || '').trim(),
+    sector: String(body.sector || '').trim() || null,
+
+    address: String(body.address || '').trim() || null,
+
+    academic_year_id: body.academic_year_id,
+    combination_id: body.combination_id
+  };
+
+  if (!data.first_name || !data.last_name) {
+    return {
+      error: 'First name and last name are required.'
+    };
+  }
+
+  if (data.first_name.length > 80 || data.last_name.length > 80) {
+    return {
+      error: 'Student names cannot exceed 80 characters.'
+    };
+  }
+
+  if (!VALID_GENDERS.includes(data.gender)) {
+    return {
+      error: 'Please select a valid gender.'
+    };
+  }
+
+  if (body.date_of_birth && !data.date_of_birth) {
+    return {
+      error: 'Please enter a valid date of birth.'
+    };
+  }
+
+  if (data.date_of_birth) {
+    const today = new Date();
+    const todayString = [
+      today.getFullYear(),
+      String(today.getMonth() + 1).padStart(2, '0'),
+      String(today.getDate()).padStart(2, '0')
+    ].join('-');
+
+    if (data.date_of_birth > todayString) {
+      return {
+        error: 'Date of birth cannot be in the future.'
+      };
+    }
+  }
+
+  if (!data.province || !data.district) {
+    return {
+      error: 'Province and district are required.'
+    };
+  }
+
+  if (!VALID_PRIMARY_CONTACTS.includes(data.primary_whatsapp_contact)) {
+    return {
+      error: 'Please select a valid primary WhatsApp contact.'
+    };
+  }
+
+  const selectedPhone = {
+    father: data.father_phone,
+    mother: data.mother_phone,
+    guardian: data.guardian_phone
+  }[data.primary_whatsapp_contact];
+
+  if (!selectedPhone) {
+    return {
+      error: 'The selected primary WhatsApp contact must have a phone number.'
+    };
+  }
+
+  const phoneFields = [
+    data.phone,
+    data.father_phone,
+    data.mother_phone,
+    data.guardian_phone
+  ];
+
+  for (const phone of phoneFields) {
+    if (phone && !/^\+?[0-9\s()-]{7,20}$/.test(phone)) {
+      return {
+        error: 'Please enter valid phone numbers.'
+      };
+    }
+  }
+
+  if (
+    !data.academic_year_id ||
+    !Number.isInteger(Number(data.academic_year_id)) ||
+    Number(data.academic_year_id) <= 0
+  ) {
+    return {
+      error: 'Please select a valid academic year.'
+    };
+  }
+
+  if (
+    !data.combination_id ||
+    !Number.isInteger(Number(data.combination_id)) ||
+    Number(data.combination_id) <= 0
+  ) {
+    return {
+      error: 'Please select a valid combination.'
+    };
+  }
+
+  if (data.address && data.address.length > 255) {
+    return {
+      error: 'Address cannot exceed 255 characters.'
+    };
+  }
+
+  return {
+    data: {
+      ...data,
+      academic_year_id: Number(data.academic_year_id),
+      combination_id: Number(data.combination_id)
+    }
+  };
+};
+
+// ==========================================
+// HELPER: GENERATE ADMISSION NUMBER
+// ==========================================
+
+const generateAdmissionNumber = async (connection) => {
+  const [lockRows] = await connection.execute(
+    'SELECT GET_LOCK(?, ?) AS acquired',
+    [
+      ADMISSION_LOCK_NAME,
+      ADMISSION_LOCK_TIMEOUT
+    ]
+  );
+
+  if (!lockRows.length || Number(lockRows[0].acquired) !== 1) {
+    throw new Error(
+      'Could not acquire admission number generation lock. Please try again.'
+    );
+  }
+
+  const [rows] = await connection.execute(
+    `SELECT COALESCE(
+        MAX(CAST(admission_number AS UNSIGNED)),
+        0
+      ) AS highest_number
+     FROM students
+     WHERE admission_number REGEXP '^[0-9]+$'`
+  );
+
+  const nextNumber = Number(rows[0].highest_number || 0) + 1;
+
+  return String(nextNumber).padStart(3, '0');
+};
+
+// ==========================================
+// HELPER: CHECK ACADEMIC ENROLLMENT
+// ==========================================
+
+const validateEnrollment = async (
+  connection,
+  academicYearId,
+  combinationId
+) => {
+  const [years] = await connection.execute(
+    `SELECT id
+     FROM academic_years
+     WHERE id = ?
+     LIMIT 1`,
+    [academicYearId]
+  );
+
+  if (!years.length) {
+    throw new Error('The selected academic year does not exist.');
+  }
+
+  const [combinations] = await connection.execute(
+    `SELECT id
+     FROM combinations
+     WHERE id = ?
+     LIMIT 1`,
+    [combinationId]
+  );
+
+  if (!combinations.length) {
+    throw new Error('The selected combination does not exist.');
+  }
+};
+
+// ==========================================
+// HELPER: SELECT STUDENTS
+// ==========================================
+
+const SELECT_STUDENTS = `
+  SELECT
+    s.id,
+    s.admission_number,
+    s.first_name,
+    s.last_name,
+    s.gender,
+    s.date_of_birth,
+    s.phone,
+
+    s.father_name,
+    s.father_phone,
+
+    s.mother_name,
+    s.mother_phone,
+
+    s.guardian_name,
+    s.guardian_phone,
+
+    s.primary_whatsapp_contact,
+
+    s.province,
+    s.district,
+    s.sector,
+    s.address,
+
+    s.status,
+    s.created_at,
+    s.updated_at,
+
+    e.id AS enrollment_id,
+    e.academic_year_id,
+    e.combination_id,
+    e.enrollment_date,
+    e.status AS enrollment_status
+
+  FROM students s
+
+  LEFT JOIN student_enrollments e
+    ON e.id = (
+      SELECT e2.id
+      FROM student_enrollments e2
+      WHERE e2.student_id = s.id
+      ORDER BY
+        CASE WHEN e2.status = 'active' THEN 0 ELSE 1 END,
+        e2.id DESC
+      LIMIT 1
+    )
+`;
+
+// ==========================================
+// LIST STUDENTS
+// ==========================================
+
+exports.list = async (req, res, next) => {
+  try {
+    const [rows] = await db.execute(
+      `${SELECT_STUDENTS}
+       ORDER BY s.created_at DESC, s.id DESC`
+    );
+
+    return res.json({
+      data: rows
+    });
+
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ==========================================
+// CREATE STUDENT
+// ==========================================
+
 exports.create = async (req, res, next) => {
   const { data, error } = validateStudent(req.body);
 
@@ -10,18 +358,24 @@ exports.create = async (req, res, next) => {
 
   let connection;
   let admissionLockAcquired = false;
+  let transactionStarted = false;
 
   try {
     connection = await db.getConnection();
 
     await connection.beginTransaction();
+    transactionStarted = true;
 
-    // ==========================================
-    // GENERATE UNIQUE STUDENT ID
-    // ==========================================
+    // Validate selected academic records.
 
-    // Lock the student sequence row so simultaneous
-    // registrations cannot receive the same student ID.
+    await validateEnrollment(
+      connection,
+      data.academic_year_id,
+      data.combination_id
+    );
+
+    // Generate student ID using the TiDB sequence.
+
     const [sequenceRows] = await connection.execute(
       `SELECT last_id
        FROM sims_id_sequences
@@ -31,24 +385,21 @@ exports.create = async (req, res, next) => {
 
     if (!sequenceRows.length) {
       throw new Error(
-        'Student ID sequence is missing. Please initialize the students sequence.'
+        'Student ID sequence is missing. Initialize the students sequence first.'
       );
     }
 
-    // Read the highest existing student ID as an additional
-    // safeguard against an outdated sequence value.
     const [maxRows] = await connection.execute(
       `SELECT COALESCE(MAX(id), 0) AS highest_id
        FROM students`
     );
 
-    const sequenceLastId = Number(sequenceRows[0].last_id || 0);
-    const highestExistingId = Number(maxRows[0].highest_id || 0);
-
     const studentId =
-      Math.max(sequenceLastId, highestExistingId) + 1;
+      Math.max(
+        Number(sequenceRows[0].last_id || 0),
+        Number(maxRows[0].highest_id || 0)
+      ) + 1;
 
-    // Reserve the new ID inside the current transaction.
     await connection.execute(
       `UPDATE sims_id_sequences
        SET last_id = ?
@@ -56,18 +407,14 @@ exports.create = async (req, res, next) => {
       [studentId]
     );
 
-    // ==========================================
-    // GENERATE ADMISSION NUMBER
-    // ==========================================
+    // Generate admission number.
 
     const admission_number =
       await generateAdmissionNumber(connection);
 
     admissionLockAcquired = true;
 
-    // ==========================================
-    // INSERT STUDENT WITH EXPLICIT ID
-    // ==========================================
+    // Insert student.
 
     await connection.execute(
       `INSERT INTO students (
@@ -77,31 +424,20 @@ exports.create = async (req, res, next) => {
         last_name,
         gender,
         date_of_birth,
-
+        phone,
         father_name,
         father_phone,
-
         mother_name,
         mother_phone,
-
         guardian_name,
         guardian_phone,
-
         primary_whatsapp_contact,
-
         province,
         district,
         sector,
-
         address
       ) VALUES (
-        ?, ?, ?, ?, ?, ?,
-        ?, ?,
-        ?, ?,
-        ?, ?,
-        ?,
-        ?, ?, ?,
-        ?
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       )`,
       [
         studentId,
@@ -109,47 +445,41 @@ exports.create = async (req, res, next) => {
         data.first_name,
         data.last_name,
         data.gender,
-        data.date_of_birth || null,
-
+        data.date_of_birth,
+        data.phone,
         data.father_name,
         data.father_phone,
-
         data.mother_name,
         data.mother_phone,
-
         data.guardian_name,
         data.guardian_phone,
-
         data.primary_whatsapp_contact,
-
         data.province,
         data.district,
         data.sector,
-
         data.address
       ]
     );
 
-    // ==========================================
-    // CREATE STUDENT ENROLLMENT
-    // ==========================================
+    // Insert enrollment.
 
     await connection.execute(
       `INSERT INTO student_enrollments (
         student_id,
         academic_year_id,
         combination_id,
-        enrollment_date
-      ) VALUES (?, ?, ?, CURDATE())`,
+        enrollment_date,
+        status
+      ) VALUES (?, ?, ?, CURDATE(), 'active')`,
       [
         studentId,
-        Number(data.academic_year_id),
-        Number(data.combination_id)
+        data.academic_year_id,
+        data.combination_id
       ]
     );
 
-    // Commit student, enrollment and sequence together.
     await connection.commit();
+    transactionStarted = false;
 
     return res.status(201).json({
       message: 'Student created successfully.',
@@ -158,21 +488,13 @@ exports.create = async (req, res, next) => {
     });
 
   } catch (error) {
-    if (connection) {
-      try {
-        await connection.rollback();
-      } catch (rollbackError) {
-        console.error(
-          'Student registration rollback error:',
-          rollbackError.message
-        );
-      }
+    if (connection && transactionStarted) {
+      await connection.rollback();
     }
 
     if (error.code === 'ER_DUP_ENTRY') {
       return res.status(409).json({
-        message:
-          'A duplicate student admission number or enrollment was detected. Please try again.'
+        message: 'A duplicate student admission number or enrollment was detected.'
       });
     }
 
@@ -188,12 +510,252 @@ exports.create = async (req, res, next) => {
           );
         } catch (lockError) {
           console.error(
-            'Admission number lock release error:',
+            'Admission lock release error:',
             lockError.message
           );
         }
       }
 
+      connection.release();
+    }
+  }
+};
+
+// ==========================================
+// UPDATE STUDENT
+// ==========================================
+
+exports.update = async (req, res, next) => {
+  const { data, error } = validateStudent(req.body);
+
+  if (error) {
+    return res.status(400).json({
+      message: error
+    });
+  }
+
+  const studentId = Number(req.params.id);
+
+  if (!Number.isInteger(studentId) || studentId <= 0) {
+    return res.status(400).json({
+      message: 'Invalid student ID.'
+    });
+  }
+
+  let connection;
+  let transactionStarted = false;
+
+  try {
+    connection = await db.getConnection();
+
+    await connection.beginTransaction();
+    transactionStarted = true;
+
+    const [students] = await connection.execute(
+      `SELECT id, admission_number
+       FROM students
+       WHERE id = ?
+       FOR UPDATE`,
+      [studentId]
+    );
+
+    if (!students.length) {
+      await connection.rollback();
+      transactionStarted = false;
+
+      return res.status(404).json({
+        message: 'Student not found.'
+      });
+    }
+
+    await validateEnrollment(
+      connection,
+      data.academic_year_id,
+      data.combination_id
+    );
+
+    // Update student information.
+    // Admission number and student ID remain unchanged.
+
+    await connection.execute(
+      `UPDATE students
+       SET
+        first_name = ?,
+        last_name = ?,
+        gender = ?,
+        date_of_birth = ?,
+        phone = ?,
+        father_name = ?,
+        father_phone = ?,
+        mother_name = ?,
+        mother_phone = ?,
+        guardian_name = ?,
+        guardian_phone = ?,
+        primary_whatsapp_contact = ?,
+        province = ?,
+        district = ?,
+        sector = ?,
+        address = ?
+       WHERE id = ?`,
+      [
+        data.first_name,
+        data.last_name,
+        data.gender,
+        data.date_of_birth,
+        data.phone,
+        data.father_name,
+        data.father_phone,
+        data.mother_name,
+        data.mother_phone,
+        data.guardian_name,
+        data.guardian_phone,
+        data.primary_whatsapp_contact,
+        data.province,
+        data.district,
+        data.sector,
+        data.address,
+        studentId
+      ]
+    );
+
+    // Update the current active enrollment.
+    const [enrollments] = await connection.execute(
+      `SELECT id
+       FROM student_enrollments
+       WHERE student_id = ?
+         AND status = 'active'
+       ORDER BY id DESC
+       LIMIT 1
+       FOR UPDATE`,
+      [studentId]
+    );
+
+    if (enrollments.length) {
+      await connection.execute(
+        `UPDATE student_enrollments
+         SET academic_year_id = ?,
+             combination_id = ?
+         WHERE id = ?`,
+        [
+          data.academic_year_id,
+          data.combination_id,
+          enrollments[0].id
+        ]
+      );
+    } else {
+      await connection.execute(
+        `INSERT INTO student_enrollments (
+          student_id,
+          academic_year_id,
+          combination_id,
+          enrollment_date,
+          status
+        ) VALUES (?, ?, ?, CURDATE(), 'active')`,
+        [
+          studentId,
+          data.academic_year_id,
+          data.combination_id
+        ]
+      );
+    }
+
+    await connection.commit();
+    transactionStarted = false;
+
+    return res.json({
+      message: 'Student updated successfully.',
+      student_id: studentId,
+      admission_number: students[0].admission_number
+    });
+
+  } catch (error) {
+    if (connection && transactionStarted) {
+      await connection.rollback();
+    }
+
+    next(error);
+
+  } finally {
+    if (connection) {
+      connection.release();
+    }
+  }
+};
+
+// ==========================================
+// REMOVE STUDENT
+// ==========================================
+
+exports.remove = async (req, res, next) => {
+  const studentId = Number(req.params.id);
+
+  if (!Number.isInteger(studentId) || studentId <= 0) {
+    return res.status(400).json({
+      message: 'Invalid student ID.'
+    });
+  }
+
+  let connection;
+  let transactionStarted = false;
+
+  try {
+    connection = await db.getConnection();
+
+    await connection.beginTransaction();
+    transactionStarted = true;
+
+    const [students] = await connection.execute(
+      `SELECT id
+       FROM students
+       WHERE id = ?
+       FOR UPDATE`,
+      [studentId]
+    );
+
+    if (!students.length) {
+      await connection.rollback();
+      transactionStarted = false;
+
+      return res.status(404).json({
+        message: 'Student not found.'
+      });
+    }
+
+    // Soft delete: preserve financial and attendance history.
+
+    await connection.execute(
+      `UPDATE students
+       SET status = 'inactive'
+       WHERE id = ?`,
+      [studentId]
+    );
+
+    // Deactivate the student's current enrollment.
+
+    await connection.execute(
+      `UPDATE student_enrollments
+       SET status = 'transferred'
+       WHERE student_id = ?
+         AND status = 'active'`,
+      [studentId]
+    );
+
+    await connection.commit();
+    transactionStarted = false;
+
+    return res.json({
+      message: 'Student removed successfully.'
+    });
+
+  } catch (error) {
+    if (connection && transactionStarted) {
+      await connection.rollback();
+    }
+
+    next(error);
+
+  } finally {
+    if (connection) {
       connection.release();
     }
   }
