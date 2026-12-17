@@ -852,6 +852,8 @@ exports.listAgreements = async (req, res) => {
       ? `WHERE ${conditions.join(' AND ')}`
       : '';
 
+    // Use correlated subqueries instead of GROUP BY.
+    // This is compatible with TiDB's ONLY_FULL_GROUP_BY mode.
     const [agreements] = await db.query(
       `SELECT
           a.id,
@@ -869,32 +871,54 @@ exports.listAgreements = async (req, res) => {
           ay.year_name,
           t.term_name,
           u.full_name AS reviewer_name,
-          COUNT(DISTINCT aps.id) AS student_count,
-          GROUP_CONCAT(
-            DISTINCT CONCAT(s.first_name, ' ', s.last_name)
-            ORDER BY s.first_name, s.last_name
-            SEPARATOR ', '
+
+          (
+            SELECT COUNT(*)
+            FROM parent_payment_agreement_students aps
+            WHERE aps.agreement_id = a.id
+          ) AS student_count,
+
+          (
+            SELECT GROUP_CONCAT(
+              DISTINCT CONCAT(s.first_name, ' ', s.last_name)
+              ORDER BY s.first_name, s.last_name
+              SEPARATOR ', '
+            )
+            FROM parent_payment_agreement_students aps
+            INNER JOIN student_enrollments e
+              ON e.id = aps.enrollment_id
+            INNER JOIN students s
+              ON s.id = e.student_id
+            WHERE aps.agreement_id = a.id
           ) AS student_names,
-          GROUP_CONCAT(
-            DISTINCT s.admission_number
-            ORDER BY s.admission_number
-            SEPARATOR ', '
+
+          (
+            SELECT GROUP_CONCAT(
+              DISTINCT s.admission_number
+              ORDER BY s.admission_number
+              SEPARATOR ', '
+            )
+            FROM parent_payment_agreement_students aps
+            INNER JOIN student_enrollments e
+              ON e.id = aps.enrollment_id
+            INNER JOIN students s
+              ON s.id = e.student_id
+            WHERE aps.agreement_id = a.id
           ) AS admission_numbers
+
        FROM parent_payment_agreements a
+
        LEFT JOIN academic_years ay
          ON ay.id = a.academic_year_id
+
        LEFT JOIN terms t
          ON t.id = a.term_id
+
        LEFT JOIN users u
          ON u.id = a.reviewed_by
-       LEFT JOIN parent_payment_agreement_students aps
-         ON aps.agreement_id = a.id
-       LEFT JOIN student_enrollments e
-         ON e.id = aps.enrollment_id
-       LEFT JOIN students s
-         ON s.id = e.student_id
+
        ${whereSQL}
-       GROUP BY a.id
+
        ORDER BY
          CASE WHEN a.status = 'pending' THEN 0 ELSE 1 END,
          a.submitted_at DESC`,
